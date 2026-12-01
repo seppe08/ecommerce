@@ -402,5 +402,26 @@ class CouponIntegrationTestCase(TestCase):
         self.assertEqual(order.discount, Decimal("20.00"))
         self.assertEqual(order.get_total_cost(), Decimal("80.00"))
 
-        self.coupon_percent.refresh_from_db()
-        self.assertEqual(self.coupon_percent.times_used, 1)
+        coupon = self.coupon_percent
+        coupon.refresh_from_db()
+        self.assertEqual(coupon.times_used, 1)
+
+    def test_cart_uses_live_price_and_purges_inactive_products(self):
+        self.client.post(
+            reverse("cart:cart_add", kwargs={"product_id": self.product.id}),
+            {"quantity": 2},
+        )
+        # Update catalog price after adding to cart
+        self.product.price = Decimal("60.00")
+        self.product.save(update_fields=["price"])
+
+        response = self.client.get(reverse("cart:cart_detail"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "$120.00")
+
+        # Deactivating product purges it from cart
+        self.product.is_active = False
+        self.product.save(update_fields=["is_active"])
+        response_after = self.client.get(reverse("cart:cart_detail"))
+        self.assertEqual(response_after.status_code, 200)
+        self.assertContains(response_after, "Your shopping cart is empty")

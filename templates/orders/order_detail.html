@@ -27,7 +27,7 @@
     </div>
 
     <div class="invoice-btn-group">
-      <button type="button" class="btn btn-secondary" onclick="window.print()" aria-label="Print invoice document">
+      <button type="button" class="btn btn-secondary js-print-btn" aria-label="Print invoice document">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="6 9 6 2 18 2 18 9"></polyline>
           <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
@@ -45,8 +45,8 @@
         </a>
       {% endif %}
 
-      {% if order.status == "pending" and user.is_authenticated and order.user == user %}
-        <form method="post" action="{% url 'orders:order_cancel' order.order_number %}" onsubmit="return confirm('Are you sure you want to cancel this order? This will release reserved items back into stock.');">
+      {% if order.status == "pending" %}
+        <form method="post" action="{% url 'orders:order_cancel' order.order_number %}" class="js-confirm-form" data-confirm-message="Are you sure you want to cancel this order? This will release reserved items back into stock.">
           {% csrf_token %}
           <button type="submit" class="btn btn-secondary text-error border-error hover:bg-error-subtle cursor-pointer" aria-label="Cancel this order">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -145,11 +145,15 @@
           {% for item in order.items.all %}
             <tr>
               <td class="td-item">
-                <a href="{{ item.product.get_absolute_url }}" class="item-link">
-                  {{ item.product.name }}
-                </a>
+                {% if item.product %}
+                  <a href="{{ item.product.get_absolute_url }}" class="item-link">
+                    {{ item.display_name }}
+                  </a>
+                {% else %}
+                  <span class="item-link">{{ item.display_name }}</span>
+                {% endif %}
               </td>
-              <td class="td-sku">{{ item.product.sku }}</td>
+              <td class="td-sku">{{ item.display_sku }}</td>
               <td class="td-price">${{ item.price }}</td>
               <td class="td-qty">{{ item.quantity }}</td>
               <td class="td-cost">${{ item.get_cost }}</td>

@@ -41,8 +41,8 @@
         {% for item in order.items.all %}
           <tr>
             <td>
-              <strong>{{ item.product.name }}</strong><br>
-              <span style="font-size: 12px; color: #646b7a;">SKU: {{ item.product.sku }}</span>
+              <strong>{{ item.display_name }}</strong><br>
+              <span style="font-size: 12px; color: #646b7a;">SKU: {{ item.display_sku }}</span>
             </td>
             <td style="text-align: center;">{{ item.quantity }}</td>
             <td style="text-align: right;">${{ item.get_cost }}</td>

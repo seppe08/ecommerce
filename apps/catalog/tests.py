@@ -597,6 +597,40 @@ class WishlistTestCase(TestCase):
         self.assertContains(response, "Ceramic Vase")
         self.assertContains(response, "$45.00")
 
+    def test_product_list_wishlist_heart_and_query_efficiency(self):
+        from apps.catalog.models import ProductImage, Review, Wishlist
+
+        for idx in range(5):
+            prod = Product.objects.create(
+                category=self.category,
+                name=f"Item {idx}",
+                slug=f"item-{idx}",
+                price=Decimal("25.00"),
+                sku=f"ITEM-{idx}",
+                stock=5,
+            )
+            ProductImage.objects.create(
+                product=prod, image="products/a.jpg", is_primary=True
+            )
+            Review.objects.create(
+                product=prod,
+                user=self.user,
+                rating=5,
+                title="Great",
+                comment="Nice item",
+            )
+
+        wishlist = Wishlist.objects.create(user=self.user)
+        wishlist.products.add(self.product)
+        self.client.force_login(self.user)
+
+        # Warm session cart key, then verify constant O(1) query count regardless of product count
+        self.client.get(reverse("catalog:product_list"))
+        with self.assertNumQueries(7):
+            response = self.client.get(reverse("catalog:product_list"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'aria-pressed="true"')
+
     def test_wishlist_unauthenticated_redirects(self):
         response = self.client.get(reverse("catalog:wishlist_detail"))
         self.assertEqual(response.status_code, 302)

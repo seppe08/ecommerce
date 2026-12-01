@@ -215,6 +215,7 @@ class Order(models.Model):
 class OrderItem(models.Model):
     """
     Individual product line item associated with an order.
+    Snapshots product name and SKU so historical invoices survive product deletion.
     """
 
     order = models.ForeignKey(
@@ -225,8 +226,12 @@ class OrderItem(models.Model):
     product = models.ForeignKey(
         Product,
         related_name="order_items",
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
     )
+    product_name = models.CharField(max_length=255, blank=True, default="")
+    product_sku = models.CharField(max_length=64, blank=True, default="")
     price = models.DecimalField(max_digits=10, decimal_places=2)
     quantity = models.PositiveIntegerField(default=1)
 
@@ -234,8 +239,26 @@ class OrderItem(models.Model):
         verbose_name = "Order Item"
         verbose_name_plural = "Order Items"
 
+    def save(self, *args, **kwargs):
+        if self.product:
+            if not self.product_name:
+                self.product_name = self.product.name
+            if not self.product_sku:
+                self.product_sku = self.product.sku
+        super().save(*args, **kwargs)
+
+    @property
+    def display_name(self):
+        return self.product_name or (
+            self.product.name if self.product else "Deleted Product"
+        )
+
+    @property
+    def display_sku(self):
+        return self.product_sku or (self.product.sku if self.product else "N/A")
+
     def __str__(self):
-        return f"{self.quantity}x {self.product.name} (Order {self.order.order_number})"
+        return f"{self.quantity}x {self.display_name} (Order {self.order.order_number})"
 
     def get_cost(self):
         return Decimal(str(self.price)) * self.quantity

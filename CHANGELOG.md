@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Stripe Webhook Signature Enforcement (`apps/orders/views.py`):** Required `STRIPE_WEBHOOK_SECRET` verification via `stripe.Webhook.construct_event`, rejecting unsigned or unconfigured requests with HTTP 400, verifying `amount_received` against order totals, locking orders with `select_for_update()`, and skipping cancelled/already-paid orders.
+- **Open-Redirect Hardening (`core/utils.py`, `apps/cart/views.py`, `apps/catalog/views.py`, `apps/accounts/views.py`):** Centralized same-origin redirect validation in `core.utils.safe_redirect` and applied it to `cart_add` and `wishlist_toggle` alongside login and registration.
+- **Strict Script CSP Nonces (`core/middleware.py`, `templates/base.html`, `static/js/theme.js`):** Replaced `'unsafe-inline'` in `script-src` with per-request cryptographic nonces (`'nonce-<token>'`) and refactored all inline `onclick`/`onchange`/`onsubmit` attributes into unobtrusive listeners in `theme.js`.
+- **Logout CSRF & Enumeration Defense (`apps/accounts/views.py`, `apps/accounts/forms.py`, `templates/base.html`):** Restricted `CustomLogoutView` to `POST` requests (updating header/footer forms) and unified `CustomLoginForm` failure messages to prevent user/status enumeration.
+- **Avatar EXIF Stripping & Cleanup (`apps/accounts/forms.py`):** Re-encoded validated avatar images via Pillow to strip EXIF/GPS metadata and automatically delete replaced avatar files from storage.
+
+### Fixed
+- **Order & Payment Integrity (`apps/orders/models.py`, `apps/orders/forms.py`, `apps/orders/views.py`):**
+  - Prevented live unconfirmed `PaymentIntent` objects from falsely marking unpaid orders as paid; added cancelled-order payment guard, `CardPaymentForm` expiration date validation, and confirmation email dispatch when switching to COD.
+  - Added `OrderItem` `product_name` and `product_sku` snapshots with `on_delete=SET_NULL` (`0004_orderitem_product_name_orderitem_product_sku_and_more`) so historical invoices survive product deletion.
+  - Fixed concurrency race conditions in `order_cancel` and coupon redemption via `select_for_update()` and atomic `F("times_used")` updates; enabled guest order cancellation via `guest_order_ids` session tracking and coupon count restoration on cancel.
+  - Moved confirmation email dispatch outside `transaction.atomic()` blocks with exception logging, and prevented `MultipleObjectsReturned` when saving duplicate checkout addresses.
+- **Cart Live Pricing & AJAX Consistency (`apps/cart/cart.py`, `apps/cart/views.py`, `templates/orders/order_create.html`):**
+  - Synchronized `Cart` items with active DB products and live catalog prices (purging deactivated products), avoided unnecessary `django_session` writes on empty carts in `Cart.__init__`, returned discounted totals across cart JSON endpoints, and fixed checkout CTA total display when coupons are applied.
+- **Catalog & Home N+1 Query Elimination (`apps/catalog/models.py`, `apps/catalog/views.py`, `apps/accounts/views.py`, `templates/includes/product_card.html`):**
+  - Made `Product.primary_image` consume prefetched `images`, annotated `_average_rating` and `_review_count` on `HomeView` / `ProductListView` / related products, collapsed `get_rating_distribution()` to a single aggregate query, and wired `wishlist_product_ids` + AJAX wishlist toggle state on product cards.
+- **Configuration & Logging (`core/settings.py`, `.env.example`):**
+  - Separated SQLite vs PostgreSQL `DATABASES` settings, added configurable SMTP/email defaults (`DEFAULT_FROM_EMAIL`, `EMAIL_HOST`, etc.), and added structured `LOGGING` configuration.
+
 ### Added
 - **Tailwind CSS v4 Build Pipeline (Option A — Server-Rendered Django Proof of Concept):**
   - Integrated `@tailwindcss/cli` v4 and `tailwindcss` with `package.json` scripts (`build:css` and `watch:css`).

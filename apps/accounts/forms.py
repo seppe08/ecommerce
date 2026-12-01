@@ -1,3 +1,4 @@
+import io
 import os
 
 from django import forms
@@ -5,8 +6,7 @@ from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.forms import PasswordResetForm, SetPasswordForm
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
-from django.core.files.uploadedfile import UploadedFile
-from django.db.models import Q
+from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
 from PIL import Image
 
 UserModel = get_user_model()
@@ -107,29 +107,11 @@ class CustomLoginForm(forms.Form):
             )
 
             if self.user_cache is None:
-                # Provide granular, helpful feedback
-                user_match = UserModel.objects.filter(
-                    Q(username__iexact=identifier) | Q(email__iexact=identifier)
-                ).first()
-
-                if user_match:
-                    if not user_match.is_active:
-                        raise ValidationError(
-                            "This account is currently deactivated. Please contact support for assistance.",
-                            code="inactive",
-                        )
-                    else:
-                        raise ValidationError(
-                            "Invalid credentials. The password you entered is incorrect. Please check your password and try again.",
-                            code="invalid_credentials",
-                        )
-                else:
-                    raise ValidationError(
-                        "No account was found with that username or email address. Please double-check your spelling or sign up.",
-                        code="user_not_found",
-                    )
-            else:
-                self.confirm_login_allowed(self.user_cache)
+                raise ValidationError(
+                    "Invalid username, email, or password. Please check your credentials and try again.",
+                    code="invalid_credentials",
+                )
+            self.confirm_login_allowed(self.user_cache)
 
         return cleaned_data
 
@@ -399,8 +381,13 @@ class UserProfileForm(forms.ModelForm):
                 code="invalid_extension",
             )
 
-        # 3. Verify image header and integrity with PIL to reject dangerous files (SVG XSS, scripts, executable payloads)
+        # 3. Verify image header and integrity with PIL and re-encode to strip EXIF/metadata
         allowed_formats = {"JPEG", "PNG", "WEBP"}
+        content_types = {
+            "JPEG": "image/jpeg",
+            "PNG": "image/png",
+            "WEBP": "image/webp",
+        }
         try:
             picture.seek(0)
             image = Image.open(picture)
@@ -412,6 +399,20 @@ class UserProfileForm(forms.ModelForm):
                     f"Unsupported image type '{img_format}'. Only JPEG, PNG, and WebP images are allowed.",
                     code="invalid_format",
                 )
+
+            # Re-open after verify() and re-save into a clean buffer to strip EXIF/metadata
+            picture.seek(0)
+            with Image.open(picture) as clean_img:
+                if img_format == "JPEG" and clean_img.mode not in ("RGB", "L"):
+                    clean_img = clean_img.convert("RGB")
+                output = io.BytesIO()
+                clean_img.save(output, format=img_format)
+                output.seek(0)
+                sanitized = SimpleUploadedFile(
+                    name=os.path.basename(picture.name),
+                    content=output.getvalue(),
+                    content_type=content_types[img_format],
+                )
         except ValidationError:
             raise
         except Exception as exc:
@@ -419,10 +420,29 @@ class UserProfileForm(forms.ModelForm):
                 "Upload a valid image. The file you uploaded was either not an image or a corrupted image.",
                 code="corrupted_image",
             ) from exc
-        finally:
-            picture.seek(0)
 
-        return picture
+        return sanitized
+
+    def save(self, commit=True):
+        old_picture_name = None
+        if self.instance.pk:
+            old_picture = (
+                UserModel.objects.filter(pk=self.instance.pk)
+                .values_list("profile_picture", flat=True)
+                .first()
+            )
+            if old_picture:
+                old_picture_name = old_picture
+
+        user = super().save(commit=commit)
+
+        if commit and old_picture_name:
+            new_picture_name = user.profile_picture.name if user.profile_picture else ""
+            if new_picture_name != old_picture_name:
+                storage = UserModel._meta.get_field("profile_picture").storage
+                storage.delete(old_picture_name)
+
+        return user
 
 
 class CustomPasswordResetForm(PasswordResetForm):

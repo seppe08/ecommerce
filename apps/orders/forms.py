@@ -1,4 +1,7 @@
+import re
+
 from django import forms
+from django.utils import timezone
 
 from .models import Order
 
@@ -199,6 +202,27 @@ class CardPaymentForm(forms.Form):
                 "Please enter a valid card number (13-19 digits)."
             )
         return number
+
+    def clean_expiry(self):
+        expiry = self.cleaned_data["expiry"].strip().replace(" ", "")
+        match = re.fullmatch(r"(\d{2})/(\d{2}|\d{4})", expiry)
+        if not match:
+            raise forms.ValidationError(
+                "Please enter a valid expiration date in MM/YY format."
+            )
+        month = int(match.group(1))
+        year = int(match.group(2))
+        if year < 100:
+            year += 2000
+
+        if not (1 <= month <= 12):
+            raise forms.ValidationError("Expiration month must be between 01 and 12.")
+
+        today = timezone.localdate()
+        if (year, month) < (today.year, today.month):
+            raise forms.ValidationError("This card has expired.")
+
+        return f"{month:02d}/{year % 100:02d}"
 
     def clean_cvc(self):
         cvc = self.cleaned_data["cvc"].strip()

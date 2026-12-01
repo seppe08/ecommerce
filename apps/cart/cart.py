@@ -16,11 +16,11 @@ class Cart:
 
     def __init__(self, request):
         self.session = request.session
-        cart = self.session.get(CART_SESSION_ID)
-        if not cart:
-            cart = self.session[CART_SESSION_ID] = {}
-        self.cart = cart
+        if CART_SESSION_ID not in self.session:
+            self.session[CART_SESSION_ID] = {}
+        self.cart = self.session[CART_SESSION_ID]
         self.coupon_id = self.session.get(COUPON_SESSION_ID)
+        self._items_cache = None
 
     @property
     def coupon(self):
@@ -93,6 +93,7 @@ class Cart:
 
         # Update price to current product price in case catalog updated
         self.cart[product_id]["price"] = str(product.price)
+        self._items_cache = None
         self.save()
 
     def remove(self, product):
@@ -102,6 +103,7 @@ class Cart:
         product_id = str(getattr(product, "id", product))
         if product_id in self.cart:
             del self.cart[product_id]
+            self._items_cache = None
             self.save()
 
     def save(self):
@@ -113,49 +115,79 @@ class Cart:
         except AttributeError:
             pass
 
-    def __iter__(self):
+    def _resolve_items(self):
         """
-        Iterate over the items in the cart, querying Product objects from the database
-        and yielding dicts with product instance, unit price, and calculated line total.
+        Resolve cart session entries against active catalog products with
+        live pricing, purging deleted or deactivated products.
         """
+        if self._items_cache is not None:
+            return self._items_cache
+
+        if not self.cart:
+            self._items_cache = []
+            return self._items_cache
+
         product_ids = list(self.cart.keys())
-        products = Product.objects.filter(id__in=product_ids)
+        products = (
+            Product.objects.filter(id__in=product_ids, is_active=True)
+            .select_related("category")
+            .prefetch_related("images")
+        )
         product_map = {str(p.id): p for p in products}
 
-        # Purge stale keys if product was deleted from DB
+        # Purge stale or deactivated keys
         stale_ids = [pid for pid in product_ids if pid not in product_map]
+        modified = False
         if stale_ids:
             for pid in stale_ids:
                 del self.cart[pid]
-            self.save()
+            modified = True
 
+        resolved = []
         for product_id, item_data in list(self.cart.items()):
             product = product_map.get(product_id)
             if product:
+                live_price = product.price
+                if item_data.get("price") != str(live_price):
+                    item_data["price"] = str(live_price)
+                    modified = True
                 item = item_data.copy()
                 item["product"] = product
-                item["price"] = Decimal(item["price"])
-                item["total_price"] = item["price"] * item["quantity"]
-                yield item
+                item["price"] = live_price
+                item["total_price"] = live_price * item["quantity"]
+                resolved.append(item)
+
+        if modified:
+            self.save()
+
+        self._items_cache = resolved
+        return resolved
+
+    def __iter__(self):
+        """
+        Iterate over active items in the cart with live product prices and totals.
+        """
+        return iter(self._resolve_items())
 
     def __len__(self):
         """
-        Count total quantity of items in the cart.
+        Count total quantity of active items in the cart.
         """
-        return sum(item["quantity"] for item in self.cart.values())
+        return sum(item["quantity"] for item in self._resolve_items())
 
     def get_item_count(self):
         """
-        Return the total number of items in the cart.
+        Return the total number of active items in the cart.
         """
-        return sum(item["quantity"] for item in self.cart.values())
+        return sum(item["quantity"] for item in self._resolve_items())
 
     def get_total_price(self):
         """
-        Calculate total price across all items in the cart.
+        Calculate live subtotal across all active items in the cart.
         """
         return sum(
-            Decimal(item["price"]) * item["quantity"] for item in self.cart.values()
+            (item["total_price"] for item in self._resolve_items()),
+            Decimal("0.00"),
         )
 
     def clear(self):
@@ -164,6 +196,7 @@ class Cart:
         """
         self.cart = {}
         self.coupon_id = None
+        self._items_cache = None
         if CART_SESSION_ID in self.session:
             del self.session[CART_SESSION_ID]
         if COUPON_SESSION_ID in self.session:

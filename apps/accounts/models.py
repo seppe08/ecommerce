@@ -1,5 +1,5 @@
 from django.contrib.auth.models import AbstractUser
-from django.db import models
+from django.db import models, transaction
 
 
 class CustomUser(AbstractUser):
@@ -9,6 +9,16 @@ class CustomUser(AbstractUser):
         upload_to="profile_pictures/", blank=True, null=True
     )
     email = models.EmailField(unique=True)
+
+    def clean(self):
+        super().clean()
+        if self.email:
+            self.email = self.email.strip().lower()
+
+    def save(self, *args, **kwargs):
+        if self.email:
+            self.email = self.email.strip().lower()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.username
@@ -42,8 +52,9 @@ class Address(models.Model):
         return f"{self.full_name} — {self.address}, {self.city}"
 
     def save(self, *args, **kwargs):
-        if self.is_default:
-            Address.objects.filter(user=self.user, is_default=True).exclude(
-                pk=self.pk
-            ).update(is_default=False)
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            if self.is_default:
+                Address.objects.filter(user=self.user, is_default=True).exclude(
+                    pk=self.pk
+                ).update(is_default=False)
+            super().save(*args, **kwargs)

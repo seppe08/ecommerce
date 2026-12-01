@@ -37,6 +37,11 @@ class SecurityHeadersTestCase(TestCase):
         self.assertIn("default-src 'self'", csp)
         self.assertIn("frame-ancestors 'none'", csp)
         self.assertIn("fonts.googleapis.com", csp)
+        self.assertIn("'nonce-", csp)
+        script_src = next(
+            part for part in csp.split(";") if part.strip().startswith("script-src")
+        )
+        self.assertNotIn("'unsafe-inline'", script_src)
 
         # Referrer-Policy
         self.assertIn("Referrer-Policy", response.headers)
@@ -341,3 +346,40 @@ class OpenRedirectSecurityTestCase(TestCase):
             },
         )
         self.assertRedirects(response, reverse(settings.LOGIN_REDIRECT_URL))
+
+    def test_cart_add_evil_redirect_blocked(self):
+        from apps.catalog.models import Category, Product
+
+        category = Category.objects.create(name="SecCat", slug="sec-cat")
+        product = Product.objects.create(
+            category=category,
+            name="SecProduct",
+            slug="sec-product",
+            price="10.00",
+            sku="SEC-001",
+            stock=5,
+        )
+        response = self.client.post(
+            reverse("cart:cart_add", kwargs={"product_id": product.id}),
+            {"quantity": 1, "next": "https://evil-phishing-site.com/steal"},
+        )
+        self.assertRedirects(response, reverse("cart:cart_detail"))
+
+    def test_wishlist_toggle_evil_redirect_blocked(self):
+        from apps.catalog.models import Category, Product
+
+        category = Category.objects.create(name="WishCat", slug="wish-cat")
+        product = Product.objects.create(
+            category=category,
+            name="WishProduct",
+            slug="wish-product",
+            price="20.00",
+            sku="WISH-SEC-001",
+            stock=5,
+        )
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("catalog:wishlist_toggle", kwargs={"product_id": product.id}),
+            {"next": "//evil-phishing-site.com/steal"},
+        )
+        self.assertRedirects(response, product.get_absolute_url())

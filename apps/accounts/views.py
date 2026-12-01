@@ -1,17 +1,19 @@
+from typing import ClassVar
+
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.db.models import Count, Q
+from django.db.models import Avg, Count, Q
 from django.shortcuts import redirect, render
 from django.urls import reverse_lazy
-from django.utils.http import url_has_allowed_host_and_scheme
 from django.views import View
 from django.views.generic import TemplateView
 
-from apps.catalog.models import Category, Product
+from apps.catalog.models import Category, Product, Wishlist
+from core.utils import safe_redirect
 
 from .forms import (
     CustomLoginForm,
@@ -89,28 +91,18 @@ class CustomLoginView(View):
         )
 
     def _redirect_to_next_or_home(self, request, next_url=""):
-        if next_url and url_has_allowed_host_and_scheme(
-            url=next_url,
-            allowed_hosts={request.get_host()},
-            require_https=request.is_secure(),
-        ):
-            return redirect(next_url)
-        return redirect(settings.LOGIN_REDIRECT_URL)
+        return safe_redirect(request, next_url, settings.LOGIN_REDIRECT_URL)
 
 
 class CustomLogoutView(View):
     """
-    Safely logs out the current user and redirects to login with confirmation.
-    Supports both POST and GET for UX convenience.
+    Safely logs out the current user via POST (mitigating Logout CSRF)
+    and redirects to login with confirmation.
     """
 
-    def get(self, request, *args, **kwargs):
-        return self._do_logout(request)
+    http_method_names: ClassVar[list[str]] = ["post", "options"]
 
     def post(self, request, *args, **kwargs):
-        return self._do_logout(request)
-
-    def _do_logout(self, request):
         if request.user.is_authenticated:
             display_name = request.user.first_name or request.user.username
             auth_logout(request)
@@ -167,13 +159,7 @@ class RegisterView(View):
                 request,
                 f"Welcome to AuraStore, {display_name}! Your account has been created successfully.",
             )
-            if next_url and url_has_allowed_host_and_scheme(
-                url=next_url,
-                allowed_hosts={request.get_host()},
-                require_https=request.is_secure(),
-            ):
-                return redirect(next_url)
-            return redirect(settings.LOGIN_REDIRECT_URL)
+            return safe_redirect(request, next_url, settings.LOGIN_REDIRECT_URL)
 
         messages.error(
             request,
@@ -306,19 +292,28 @@ class HomeView(TemplateView):
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["page_title"] = "AuraStore — Modern Living & Editorial Storefront"
-        featured = (
-            Product.objects.filter(is_active=True, featured=True)
+        base_qs = (
+            Product.objects.filter(is_active=True)
             .select_related("category")
-            .prefetch_related("images")[:8]
-        )
-        if not featured.exists():
-            featured = (
-                Product.objects.filter(is_active=True)
-                .select_related("category")
-                .prefetch_related("images")[:8]
+            .prefetch_related("images")
+            .annotate(
+                _average_rating=Avg("reviews__rating"),
+                _review_count=Count("reviews", distinct=True),
             )
+        )
+        featured = list(base_qs.filter(featured=True)[:8])
+        if not featured:
+            featured = list(base_qs[:8])
         context["featured_products"] = featured
         context["categories"] = Category.objects.filter(is_active=True).annotate(
             product_count=Count("products", filter=Q(products__is_active=True))
         )
+        if self.request.user.is_authenticated:
+            context["wishlist_product_ids"] = set(
+                Wishlist.objects.filter(user=self.request.user).values_list(
+                    "products__id", flat=True
+                )
+            )
+        else:
+            context["wishlist_product_ids"] = set()
         return context

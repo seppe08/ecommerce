@@ -1,4 +1,4 @@
-import json
+import logging
 import uuid
 
 from django.conf import settings
@@ -7,6 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
+from django.db.models import F
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -17,7 +18,32 @@ from apps.cart.cart import Cart
 from apps.catalog.models import Product
 
 from .forms import CardPaymentForm, OrderCreateForm
-from .models import Order, OrderItem
+from .models import Coupon, Order, OrderItem
+
+logger = logging.getLogger(__name__)
+
+
+def _user_can_access_order(request, order):
+    """
+    Authorize order access for the owning user, staff, or the guest session
+    that placed the order.
+    """
+    if request.user.is_staff:
+        return True
+    if order.user:
+        return request.user.is_authenticated and order.user == request.user
+    guest_ids = request.session.get("guest_order_ids", [])
+    return order.id in guest_ids or request.session.get("order_id") == order.id
+
+
+def _record_guest_order_access(request, order_id):
+    """Store guest order ID in session without overwriting earlier guest orders."""
+    request.session["order_id"] = order_id
+    guest_ids = list(request.session.get("guest_order_ids", []))
+    if order_id not in guest_ids:
+        guest_ids.append(order_id)
+        # Keep the session list bounded
+        request.session["guest_order_ids"] = guest_ids[-20:]
 
 
 def order_create(request):
@@ -41,12 +67,32 @@ def order_create(request):
                     order = form.save(commit=False)
                     if request.user.is_authenticated:
                         order.user = request.user
-                    active_coupon = cart.coupon
-                    if active_coupon:
+
+                    subtotal = cart.get_total_price()
+                    if cart.coupon_id:
+                        try:
+                            active_coupon = Coupon.objects.select_for_update().get(
+                                pk=cart.coupon_id
+                            )
+                        except Coupon.DoesNotExist:
+                            cart.remove_coupon()
+                            messages.error(
+                                request, "The applied coupon is no longer available."
+                            )
+                            raise ValueError("Invalid coupon") from None
+
+                        is_valid, coupon_err = active_coupon.is_valid(subtotal)
+                        if not is_valid:
+                            cart.remove_coupon()
+                            messages.error(request, coupon_err)
+                            raise ValueError("Invalid coupon")
+
                         order.coupon = active_coupon
-                        order.discount = cart.get_discount()
-                        active_coupon.times_used += 1
-                        active_coupon.save(update_fields=["times_used"])
+                        order.discount = active_coupon.calculate_discount(subtotal)
+                        Coupon.objects.filter(pk=active_coupon.pk).update(
+                            times_used=F("times_used") + 1
+                        )
+
                     order.save()
 
                     for item in cart:
@@ -65,48 +111,59 @@ def order_create(request):
                         OrderItem.objects.create(
                             order=order,
                             product=product,
+                            product_name=product.name,
+                            product_sku=product.sku,
                             price=item["price"],
                             quantity=item["quantity"],
                         )
                         product.stock -= item["quantity"]
-                        product.save()
+                        product.save(update_fields=["stock", "updated_at"])
 
                     if request.user.is_authenticated and form.cleaned_data.get(
                         "save_address"
                     ):
                         from apps.accounts.models import Address
 
-                        Address.objects.get_or_create(
+                        address_exists = Address.objects.filter(
                             user=request.user,
                             address=order.address,
                             city=order.city,
                             postal_code=order.postal_code,
                             country=order.country,
-                            defaults={
-                                "full_name": order.full_name,
-                                "phone": order.phone,
-                                "is_default": not request.user.addresses.exists(),
-                            },
-                        )
+                        ).exists()
+                        if not address_exists:
+                            Address.objects.create(
+                                user=request.user,
+                                full_name=order.full_name,
+                                phone=order.phone,
+                                address=order.address,
+                                city=order.city,
+                                postal_code=order.postal_code,
+                                country=order.country,
+                                is_default=not request.user.addresses.exists(),
+                            )
 
-                    # Order successfully created; clear cart from session
-                    cart.clear()
-                    request.session["order_id"] = order.id
+                    # Order successfully committed inside atomic block
+                    order_created_ref = order
 
-                    if order.payment_method == "stripe":
-                        return redirect(
-                            "orders:order_payment", order_number=order.order_number
-                        )
+                cart.clear()
+                _record_guest_order_access(request, order_created_ref.id)
 
-                    send_order_confirmation_email(order)
-                    messages.success(
-                        request,
-                        f"Thank you! Your order #{order.order_number} has been placed successfully.",
+                if order_created_ref.payment_method == "stripe":
+                    return redirect(
+                        "orders:order_payment",
+                        order_number=order_created_ref.order_number,
                     )
-                    return redirect("orders:order_created", order_id=order.id)
+
+                send_order_confirmation_email(order_created_ref)
+                messages.success(
+                    request,
+                    f"Thank you! Your order #{order_created_ref.order_number} has been placed successfully.",
+                )
+                return redirect("orders:order_created", order_id=order_created_ref.id)
 
             except ValueError:
-                # Handled insufficient stock; redisplay checkout with error
+                # Handled insufficient stock or invalid coupon; redisplay checkout with error
                 pass
 
     else:
@@ -158,17 +215,8 @@ def order_created(request, order_id):
         Order.objects.prefetch_related("items__product"), id=order_id
     )
 
-    # Security check: guest must have order_id in session; authenticated must own order or be staff
-    if order.user:
-        if not request.user.is_authenticated or (
-            order.user != request.user and not request.user.is_staff
-        ):
-            raise PermissionDenied("You do not have permission to view this order.")
-    else:
-        # Guest order: allow if placed in current session
-        session_order_id = request.session.get("order_id")
-        if not request.user.is_staff and session_order_id != order.id:
-            raise PermissionDenied("You do not have permission to view this order.")
+    if not _user_can_access_order(request, order):
+        raise PermissionDenied("You do not have permission to view this order.")
 
     context = {
         "order": order,
@@ -207,19 +255,8 @@ def order_detail(request, order_number):
         order_number=order_number,
     )
 
-    if order.user:
-        if not request.user.is_authenticated or (
-            order.user != request.user and not request.user.is_staff
-        ):
-            raise PermissionDenied(
-                "You do not have permission to view this order invoice."
-            )
-    else:
-        session_order_id = request.session.get("order_id")
-        if not request.user.is_staff and session_order_id != order.id:
-            raise PermissionDenied(
-                "You do not have permission to view this order invoice."
-            )
+    if not _user_can_access_order(request, order):
+        raise PermissionDenied("You do not have permission to view this order invoice.")
 
     context = {
         "order": order,
@@ -240,16 +277,15 @@ def order_payment(request, order_number):
         order_number=order_number,
     )
 
-    # Permission check: order owner or guest with session order_id or staff
-    if order.user:
-        if not request.user.is_authenticated or (
-            order.user != request.user and not request.user.is_staff
-        ):
-            raise PermissionDenied("You do not have permission to pay for this order.")
-    else:
-        session_order_id = request.session.get("order_id")
-        if not request.user.is_staff and session_order_id != order.id:
-            raise PermissionDenied("You do not have permission to pay for this order.")
+    if not _user_can_access_order(request, order):
+        raise PermissionDenied("You do not have permission to pay for this order.")
+
+    if order.status == Order.STATUS_CANCELLED:
+        messages.error(
+            request,
+            f"Order #{order.order_number} has been cancelled and cannot be paid.",
+        )
+        return redirect("orders:order_detail", order_number=order.order_number)
 
     if order.paid:
         messages.info(request, f"Order #{order.order_number} has already been paid.")
@@ -267,6 +303,7 @@ def order_payment(request, order_number):
         if request.POST.get("switch_to_cod") == "1":
             order.payment_method = "cod"
             order.save(update_fields=["payment_method", "updated_at"])
+            send_order_confirmation_email(order)
             messages.info(
                 request,
                 f"Payment method updated to Cash on Delivery for Order #{order.order_number}.",
@@ -276,32 +313,30 @@ def order_payment(request, order_number):
         form = CardPaymentForm(request.POST)
         if form.is_valid():
             card_number = form.cleaned_data["card_number"]
-            # Simulation of card decline if card ends with 0002
-            if card_number.endswith("0002"):
+            is_sandbox_mock = not stripe_sec_key or stripe_sec_key.startswith(
+                "sk_test_aurastore_mock"
+            )
+            # Simulation of card decline if card ends with 0002 in sandbox
+            if is_sandbox_mock and card_number.endswith("0002"):
                 messages.error(
                     request,
                     "Your card was declined by the issuer. Please try another card or switch to Cash on Delivery.",
                 )
-            else:
-                payment_intent_id = f"pi_mock_{uuid.uuid4().hex[:16]}"
-                # If a live/real stripe key is configured (not the default mock key)
-                if stripe_sec_key and not stripe_sec_key.startswith(
-                    "sk_test_aurastore_mock"
-                ):
-                    try:
-                        import stripe
+            elif not is_sandbox_mock:
+                try:
+                    import stripe
 
-                        stripe.api_key = stripe_sec_key
-                        intent = stripe.PaymentIntent.create(
-                            amount=int(order.get_total_cost() * 100),
-                            currency="usd",
-                            metadata={"order_number": order.order_number},
-                            description=f"AuraStore Order #{order.order_number}",
-                        )
-                        payment_intent_id = intent.id
-                    except stripe.StripeError as e:
+                    stripe.api_key = stripe_sec_key
+                    intent = stripe.PaymentIntent.create(
+                        amount=int(order.get_total_cost() * 100),
+                        currency="usd",
+                        metadata={"order_number": order.order_number},
+                        description=f"AuraStore Order #{order.order_number}",
+                    )
+                    if getattr(intent, "status", None) != "succeeded":
                         messages.error(
-                            request, f"Payment gateway communication error: {e!s}"
+                            request,
+                            "Payment authorization is incomplete. Please confirm payment or switch to Cash on Delivery.",
                         )
                         return render(
                             request,
@@ -313,7 +348,30 @@ def order_payment(request, order_number):
                                 "page_title": f"Pay Order #{order.order_number} — AuraStore",
                             },
                         )
-
+                    payment_intent_id = intent.id
+                except stripe.StripeError as e:
+                    messages.error(
+                        request, f"Payment gateway communication error: {e!s}"
+                    )
+                    return render(
+                        request,
+                        "orders/order_payment.html",
+                        {
+                            "order": order,
+                            "form": form,
+                            "stripe_pub_key": stripe_pub_key,
+                            "page_title": f"Pay Order #{order.order_number} — AuraStore",
+                        },
+                    )
+                order.mark_as_paid(payment_intent_id=payment_intent_id)
+                send_order_confirmation_email(order)
+                messages.success(
+                    request,
+                    f"Payment successful! Order #{order.order_number} is confirmed and paid.",
+                )
+                return redirect("orders:order_created", order_id=order.id)
+            else:
+                payment_intent_id = f"pi_mock_{uuid.uuid4().hex[:16]}"
                 order.mark_as_paid(payment_intent_id=payment_intent_id)
                 send_order_confirmation_email(order)
                 messages.success(
@@ -337,35 +395,59 @@ def order_payment(request, order_number):
 @require_POST
 def stripe_webhook(request):
     """
-    Handle incoming Stripe webhook notifications.
+    Handle incoming Stripe webhook notifications with mandatory HMAC signature verification.
     """
     payload = request.body
     sig_header = request.headers.get("stripe-signature", "")
     webhook_secret = getattr(settings, "STRIPE_WEBHOOK_SECRET", "")
 
-    if webhook_secret:
-        import stripe
+    if not webhook_secret:
+        logger.error(
+            "Stripe webhook rejected: STRIPE_WEBHOOK_SECRET is not configured."
+        )
+        return HttpResponse(status=400)
 
-        try:
-            event = stripe.Webhook.construct_event(payload, sig_header, webhook_secret)
-        except (ValueError, stripe.SignatureVerificationError):
-            return HttpResponse(status=400)
-    else:
-        try:
-            event = json.loads(payload.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return HttpResponse(status=400)
+    import stripe
 
-    event_type = event.get("type", "")
+    try:
+        event = stripe.Webhook.construct_event(payload, sig_header, webhook_secret)
+    except (ValueError, stripe.SignatureVerificationError):
+        return HttpResponse(status=400)
+
+    event_data = event.to_dict() if hasattr(event, "to_dict") else event
+    event_type = event_data.get("type", "")
     if event_type == "payment_intent.succeeded":
-        intent = event.get("data", {}).get("object", {})
+        intent = event_data.get("data", {}).get("object", {})
         order_number = intent.get("metadata", {}).get("order_number")
         if order_number:
-            try:
-                order = Order.objects.get(order_number=order_number)
+            paid_order = None
+            with transaction.atomic():
+                try:
+                    order = Order.objects.select_for_update().get(
+                        order_number=order_number
+                    )
+                except Order.DoesNotExist:
+                    return JsonResponse({"status": "success"})
+
+                if order.status == Order.STATUS_CANCELLED or order.paid:
+                    return JsonResponse({"status": "success"})
+
+                expected_cents = int(order.get_total_cost() * 100)
+                received_cents = intent.get("amount_received", intent.get("amount"))
+                if received_cents is not None and int(received_cents) < expected_cents:
+                    logger.warning(
+                        "Stripe webhook amount mismatch for order %s: got %s, expected %s",
+                        order.order_number,
+                        received_cents,
+                        expected_cents,
+                    )
+                    return HttpResponse(status=400)
+
                 order.mark_as_paid(payment_intent_id=intent.get("id"))
-            except Order.DoesNotExist:
-                pass
+                paid_order = order
+
+            if paid_order is not None:
+                send_order_confirmation_email(paid_order)
 
     return JsonResponse({"status": "success"})
 
@@ -384,32 +466,43 @@ def send_order_confirmation_email(order):
 
     msg = EmailMultiAlternatives(subject, text_content, from_email, to)
     msg.attach_alternative(html_content, "text/html")
-    msg.send(fail_silently=True)
+    try:
+        msg.send(fail_silently=False)
+    except Exception:
+        logger.exception(
+            "Failed to send confirmation email for order %s", order.order_number
+        )
 
 
-@login_required
 @require_POST
 def order_cancel(request, order_number):
     """
-    Allow customer to cancel a pending order and atomically restore inventory stock.
+    Allow authorized customer or guest session to cancel a pending order
+    and atomically restore inventory stock and coupon usage.
     """
-    order = get_object_or_404(Order, order_number=order_number)
-
-    if order.user != request.user and not request.user.is_staff:
+    order_preview = get_object_or_404(Order, order_number=order_number)
+    if not _user_can_access_order(request, order_preview):
         raise PermissionDenied("You do not have permission to cancel this order.")
 
-    if order.status != Order.STATUS_PENDING:
-        messages.error(
-            request,
-            f"Order #{order.order_number} cannot be cancelled because it is already {order.get_status_display()}.",
-        )
-        return redirect("orders:order_detail", order_number=order.order_number)
-
     with transaction.atomic():
+        order = Order.objects.select_for_update().get(pk=order_preview.pk)
+        if order.status != Order.STATUS_PENDING:
+            messages.error(
+                request,
+                f"Order #{order.order_number} cannot be cancelled because it is already {order.get_status_display()}.",
+            )
+            return redirect("orders:order_detail", order_number=order.order_number)
+
         for item in order.items.select_related("product"):
-            product = Product.objects.select_for_update().get(id=item.product.id)
-            product.stock += item.quantity
-            product.save(update_fields=["stock"])
+            if item.product_id:
+                product = Product.objects.select_for_update().get(id=item.product_id)
+                product.stock += item.quantity
+                product.save(update_fields=["stock", "updated_at"])
+
+        if order.coupon_id:
+            Coupon.objects.filter(pk=order.coupon_id, times_used__gt=0).update(
+                times_used=F("times_used") - 1
+            )
 
         order.status = Order.STATUS_CANCELLED
         order.save(update_fields=["status", "updated_at"])

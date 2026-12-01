@@ -116,7 +116,7 @@ class AuthenticationAndLoginTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context["user"].is_authenticated)
-        self.assertContains(response, "Invalid credentials")
+        self.assertContains(response, "Invalid username, email, or password")
 
     def test_login_with_nonexistent_user(self):
         response = self.client.post(
@@ -128,7 +128,7 @@ class AuthenticationAndLoginTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context["user"].is_authenticated)
-        self.assertContains(response, "No account was found")
+        self.assertContains(response, "Invalid username, email, or password")
 
     def test_login_with_inactive_user(self):
         response = self.client.post(
@@ -140,7 +140,7 @@ class AuthenticationAndLoginTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context["user"].is_authenticated)
-        self.assertContains(response, "deactivated")
+        self.assertContains(response, "Invalid username, email, or password")
 
     def test_login_missing_fields_validation(self):
         response = self.client.post(
@@ -200,7 +200,11 @@ class AuthenticationAndLoginTests(TestCase):
 
     def test_logout_flow(self):
         self.client.force_login(self.active_user)
-        response = self.client.get(self.logout_url, follow=True)
+        # GET logout must be rejected (Logout CSRF protection)
+        get_response = self.client.get(self.logout_url)
+        self.assertEqual(get_response.status_code, 405)
+
+        response = self.client.post(self.logout_url, follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context["user"].is_authenticated)
         self.assertContains(response, "signed out")

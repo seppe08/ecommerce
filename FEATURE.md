@@ -66,16 +66,13 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 4. Custom Login Form with High-Empathy Feedback
+### 4. Custom Login Form with Enumeration-Safe Feedback
 - **Status:** Completed
-- **Date:** November 2026
+- **Date:** December 2026
 - **Description:**
   - Created `CustomLoginForm(forms.Form)` tailored for dual-identifier login.
-  - Detailed field validation and customized error messages for missing identifiers or passwords.
-  - Granular validation distinguishing between:
-    - Inactive / deactivated accounts (`code="inactive"`).
-    - Password mismatch / invalid credentials (`code="invalid_credentials"`).
-    - Non-existent username or email (`code="user_not_found"`).
+  - Detailed field validation for missing identifiers or passwords.
+  - Account-enumeration defense: returns a uniform generic error message (`code="invalid_credentials"`) for incorrect passwords, non-existent accounts, and deactivated accounts so account existence or status cannot be probed.
   - Semantic HTML attributes: `autocomplete`, `autocapitalize="none"`, `spellcheck="false"`, `aria-describedby`, and `aria-invalid`.
 - **Key Files:**
   - `apps/accounts/forms.py`
@@ -97,17 +94,19 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ### 6. Secure Authentication Views & Redirection Flow
 - **Status:** Completed
-- **Date:** November 2026
+- **Date:** December 2026
 - **Description:**
   - Class-based `CustomLoginView(View)` and `CustomLogoutView(View)`.
   - Redirects already-authenticated users away from the login page to the home dashboard.
-  - **Open-Redirect Protection:** Validates `next` parameter using `url_has_allowed_host_and_scheme` to prevent phishing redirection.
+  - **Open-Redirect Protection:** Validates `next` parameter using shared `core.utils.safe_redirect` (`url_has_allowed_host_and_scheme`) to prevent phishing redirection across auth, cart, and wishlist flows.
   - Personalized flash messages using Django messages framework upon sign-in and sign-out.
-  - Dual HTTP verb support for logout (both GET and POST).
+  - **Logout CSRF Protection:** Enforces `POST`-only logout (`http_method_names = ["post", "options"]`, returning `405` for `GET`) with CSRF-protected sign-out forms in `templates/base.html`.
 - **Key Files:**
+  - `core/utils.py`
   - `apps/accounts/views.py`
   - `apps/accounts/urls.py`
   - `core/urls.py`
+  - `templates/base.html`
 
 ---
 
@@ -600,8 +599,8 @@ Whenever a feature, module, or enhancement is successfully implemented:
   - Integrated Stripe payment processing alongside Cash on Delivery (COD) payment method selector during checkout.
   - Added `payment_method` (`stripe` vs `cod`) and `stripe_payment_intent_id` to `Order` model with automated status transition method `mark_as_paid()`.
   - Created dedicated accessible `/orders/payment/<order_number>/` view and template with interactive card form (`cardholder_name`, `card_number`, `expiry`, `cvc`), 256-bit SSL encryption badge, and test-card sandbox support (`4242 4242 4242 4242`).
-  - Supports simulated card declines (`4000 0000 0000 0002` / cards ending in `0002`) and optional switch to COD.
-  - Configured `@csrf_exempt` Stripe webhook handler at `/orders/webhook/stripe/` for asynchronous `payment_intent.succeeded` events.
+  - Supports simulated card declines (`4000 0000 0000 0002` / cards ending in `0002` in sandbox), server-side expiration validation (`MM/YY`), cancelled-order guards, live `PaymentIntent.status == "succeeded"` verification, and optional switch to COD (with confirmation email dispatch).
+  - Configured `@csrf_exempt` Stripe webhook handler at `/orders/webhook/stripe/` enforcing mandatory `STRIPE_WEBHOOK_SECRET` HMAC signature verification (`stripe.Webhook.construct_event`), order row locking, payment amount checks, idempotency, and confirmation email dispatch.
 - **Key Files:**
   - `core/settings.py`
   - `.env.example`
@@ -712,9 +711,8 @@ Whenever a feature, module, or enhancement is successfully implemented:
 - **Date:** November 2026
 - **Description:**
   - Implemented `/orders/cancel/<order_number>/` endpoint allowing customers to cancel orders that are in `pending` state.
-  - Concurrency-safe atomic rollback: uses `transaction.atomic()` and `select_for_update()` to restore product inventory units back into `Product.stock`.
-  - Added accessible "Cancel Order" button with confirmation prompt on order detail view for authorized order owners.
-  - Access controls prevent unauthorized cancellation attempts (403) and reject cancellation on non-pending orders.
+  - Concurrency-safe atomic rollback: locks both the `Order` row and `Product` rows with `transaction.atomic()` and `select_for_update()` to restore product inventory units back into `Product.stock` and decrement `Coupon.times_used` when applicable.
+  - Access controls support both authenticated order owners and authorized guest sessions (`guest_order_ids`), reject unauthorized cancellation attempts (403), and reject cancellation on non-pending orders.
 - **Key Files:**
   - `apps/orders/views.py`
   - `apps/orders/urls.py`
@@ -750,6 +748,27 @@ Whenever a feature, module, or enhancement is successfully implemented:
   - `apps/catalog/management/commands/seed_db.py`
 - **Verification:**
   - Executed `uv run python manage.py seed_db` successfully initializing sample catalog and demo account.
+
+---
+
+### 26. Platform Security, Concurrency, Query Performance & CSP Hardening
+- **Status:** Completed
+- **Date:** December 2026
+- **Description:**
+  - **Strict Script CSP Nonces & Unobtrusive JS:** Updated `SecurityHeadersMiddleware` to generate per-request cryptographic nonces (`request.csp_nonce`), removed `'unsafe-inline'` from `script-src`, refactored all inline `onclick`/`onchange`/`onsubmit` attributes across templates into unobtrusive listeners in `static/js/theme.js`, and wired AJAX wishlist toggles plus inline quick-add error feedback.
+  - **Order, Coupon & Cart Integrity:** Added `product_name` and `product_sku` snapshots with `on_delete=SET_NULL` on `OrderItem` (`0004_orderitem_product_name_orderitem_product_sku_and_more`), locked `Order` and `Coupon` rows with `select_for_update()` during checkout and cancellation, enabled guest order cancellation via `guest_order_ids` session lists with coupon count restoration, synchronized `Cart` with active catalog products and live prices, avoided redundant empty-cart `django_session` writes in `Cart.__init__`, and moved confirmation email dispatch outside `transaction.atomic()` with logging.
+  - **Account & Upload Hygiene:** Normalized `CustomUser.email` to lowercase, wrapped `Address.save()` default toggling in `transaction.atomic()`, stripped EXIF/GPS metadata from uploaded avatars via Pillow re-encoding, and removed superseded avatar files from storage.
+  - **Query Optimization & Configuration:** Eliminated N+1 queries on `HomeView`, `ProductListView`, `ProductDetailView`, and `Cart` via prefetch-safe `Product.primary_image`, annotated `_average_rating`/`_review_count`, single-query `get_rating_distribution()`, and `wishlist_product_ids` context passing. Separated SQLite/PostgreSQL database configs and added structured `LOGGING` and configurable SMTP defaults in `core/settings.py` and `.env.example`.
+- **Key Files:**
+  - `core/middleware.py`, `core/settings.py`, `core/utils.py`, `.env.example`
+  - `apps/accounts/models.py`, `apps/accounts/forms.py`, `apps/accounts/views.py`
+  - `apps/catalog/models.py`, `apps/catalog/views.py`
+  - `apps/cart/cart.py`, `apps/cart/views.py`
+  - `apps/orders/models.py`, `apps/orders/forms.py`, `apps/orders/views.py`, `apps/orders/migrations/0004_orderitem_product_name_orderitem_product_sku_and_more.py`
+  - `static/js/theme.js`, `templates/base.html`, `templates/includes/product_card.html`, `templates/orders/*.html`, `templates/catalog/*.html`, `templates/cart/cart_detail.html`
+- **Verification:**
+  - `uv run ruff check .` and `uv run ruff format --check .` passed with 0 errors.
+  - `uv run python manage.py test` passed all 137 tests including new security, webhook HMAC, concurrency/snapshot, cart live-price, and O(1) query-count tests.
 
 ---
 

@@ -18,7 +18,7 @@ A production-grade, highly accessible, and visually stunning e-commerce web plat
 - **User Profile Management:** Authenticated profile dashboard supporting first/last name, phone, date of birth, and avatar image uploads.
 - **Password Reset & Recovery:** Full 4-step secure password recovery workflow via email tokens, custom forms, and accessible reset views.
 - **Zero-FOUC Dark & Light Modes:** Synchronous theme resolution in `<head>` prevents any flash of unstyled color; persists preferences via `localStorage` with OS-level fallback.
-- **Enterprise-Grade Security Hardening:** Comprehensive defense-in-depth including environment-controlled HSTS, secure cookies (`HttpOnly`, `SameSite=Lax`, `Secure`), Content-Security-Policy (CSP), `Referrer-Policy`, `Permissions-Policy`, clickjacking defense (`DENY`), avatar file upload boundaries (5MB limit, JPEG/PNG/WebP format & PIL header verification), and strict open-redirect mitigation.
+- **Enterprise-Grade Security Hardening:** Comprehensive defense-in-depth including environment-controlled HSTS, secure cookies (`HttpOnly`, `SameSite=Lax`, `Secure`), nonce-based Content-Security-Policy (CSP `script-src 'self' 'nonce-...'`), `Referrer-Policy`, `Permissions-Policy`, clickjacking defense (`DENY`), POST-only logout (Logout CSRF defense), enumeration-safe login validation, avatar EXIF stripping & PIL header verification (5MB limit, JPEG/PNG/WebP), mandatory Stripe webhook HMAC verification, and centralized same-origin open-redirect defenses.
 - **Session Flexibility:** 30-day persistent session support via "Remember Me", or secure browser-close expiry.
 - **High-Empathy UI/UX:** Inline field-anchored errors, live loading spinner states on submission to prevent double clicks, and accessible password visibility toggles.
 - **WCAG 2.1 AA Accessibility:** Minimum 44×44px interactive touch targets, visible keyboard focus rings (`:focus-visible`), skip-to-content links, and full ARIA semantics.
@@ -32,7 +32,7 @@ A production-grade, highly accessible, and visually stunning e-commerce web plat
 - **Order Cancellation & Stock Restoration:** Self-service order cancellation for pending orders with concurrency-safe inventory replenishment.
 - **Transactional Confirmation Emails:** Itemized HTML & plaintext order confirmation receipts automatically dispatched upon purchase.
 - **Database Seeder (`python manage.py seed_db`):** One-command database population with curated categories, products, reviews, coupons, and a demo account.
-- **100% Automated Test Suite:** 127 comprehensive unit, integration, and security tests covering authentication, registration, profile management, password recovery, product catalog, categories, gallery, shopping cart, atomic checkout, customer invoicing, security headers, file upload boundaries, open-redirect defenses, Stripe payments, coupons, reviews, wishlists, order cancellation, and emails.
+- **100% Automated Test Suite:** 137 comprehensive unit, integration, and security tests covering authentication, registration, profile management, password recovery, product catalog, categories, gallery, shopping cart, atomic checkout, customer invoicing, nonce-based CSP headers, file upload sanitization, open-redirect defenses, Stripe payments & HMAC webhooks, coupons, reviews, wishlists, order cancellation, and emails.
 - **GitOps & CI/CD Automation:** Robust multi-step GitHub Actions CI pipelines (Ruff linting & formatting, Python 3.12 Django testing with `uv` caching, and deployment security audits), automated `pip-audit` and secret scanning, pre-commit hooks, Conventional Commits, and SemVer changelog.
 
 ---
@@ -48,7 +48,7 @@ A production-grade, highly accessible, and visually stunning e-commerce web plat
 | **Configuration** | `django-environ` | `>= 0.14.0` | Twelve-factor configuration via `.env` |
 | **Image Processing**| `Pillow` | `>= 13.0.0` | Profile and product media processing |
 | **Database Driver** | `psycopg[binary]` | `>= 3.3.9` | High-efficiency PostgreSQL adapter |
-| **Payments** | `stripe` | `>= 11.0.0` | Payment gateway and webhook handling |
+| **Payments** | `stripe` | `>= 17.1.0` | Payment gateway and webhook handling |
 | **Linter / Formatter**| `Ruff` | `>= 0.17.5` | Fast Python linter & code formatter |
 | **Frontend Styling**| `Tailwind CSS v4` | `^4.0.0` | Utility CSS & token architecture via `@tailwindcss/cli` |
 
@@ -69,52 +69,60 @@ ecommerce/
 │   └── PULL_REQUEST_TEMPLATE.md# Pre-merge checklist & verification template
 ├── apps/
 │   ├── accounts/               # Custom user management & authentication app
-│   │   ├── migrations/         # Database migration files
-│   │   ├── admin.py            # CustomUser admin configuration
+│   │   ├── migrations/         # CustomUser and Address migration files
+│   │   ├── admin.py            # CustomUser and Address admin configuration
 │   │   ├── apps.py             # App configuration
 │   │   ├── backends.py         # EmailOrUsernameModelBackend (dual auth)
-│   │   ├── forms.py            # CustomLoginForm, CustomRegistrationForm, UserProfileForm, CustomPasswordResetForm, CustomSetPasswordForm
-│   │   ├── models.py           # CustomUser model (AbstractUser)
-│   │   ├── tests.py            # Comprehensive 30-case accounts & auth test suite
-│   │   ├── tests_security.py   # Comprehensive 23-case automated security test suite
-│   │   ├── urls.py             # App URL patterns (login, logout, register, profile, password reset)
-│   │   └── views.py            # CustomLoginView, CustomLogoutView, RegisterView, ProfileView, HomeView, Password Reset Views
-│   ├── catalog/                # Product catalog & categories app
-│   │   ├── migrations/         # Category, Product, ProductImage migrations
+│   │   ├── forms.py            # CustomLoginForm, CustomRegistrationForm, UserProfileForm, Password Reset Forms
+│   │   ├── models.py           # CustomUser (AbstractUser) and Address models
+│   │   ├── tests.py            # Accounts & auth test suite
+│   │   ├── tests_security.py   # Automated security test suite
+│   │   ├── urls.py             # App URL patterns (login, POST logout, register, profile, password reset)
+│   │   └── views.py            # Auth, profile, and storefront home views
+│   ├── catalog/                # Product catalog, reviews & wishlist app
+│   │   ├── management/         # Django management commands
+│   │   │   └── commands/
+│   │   │       └── seed_db.py  # One-command database seeder
+│   │   ├── migrations/         # Category, Product, ProductImage, Review, Wishlist migrations
 │   │   ├── admin.py            # Admin configs with inlines & product counts
 │   │   ├── apps.py             # Catalog app configuration
-│   │   ├── models.py           # Category, Product, ProductImage models
-│   │   ├── tests.py            # Comprehensive 23-case test suite
-│   │   ├── urls.py             # Product list, category & detail routes
-│   │   └── views.py            # ProductListView, ProductDetailView
-│   ├── cart/                   # Session-backed shopping cart engine app
+│   │   ├── forms.py            # ReviewForm
+│   │   ├── models.py           # Category, Product, ProductImage, Review, Wishlist models
+│   │   ├── tests.py            # Catalog, reviews & wishlist test suite
+│   │   ├── urls.py             # Product list, category, detail, review & wishlist routes
+│   │   └── views.py            # ProductListView, ProductDetailView, add_review, wishlist views
+│   ├── cart/                   # Session-backed shopping cart & coupon engine app
 │   │   ├── apps.py             # Cart app configuration
-│   │   ├── cart.py             # Session engine managing item quantities & totals
+│   │   ├── cart.py             # Session engine managing live item prices, quantities & coupons
 │   │   ├── context_processors.py # Global cart context processor
 │   │   ├── forms.py            # CartAddProductForm
-│   │   ├── tests.py            # Comprehensive 14-case test suite
-│   │   ├── urls.py             # Cart routes (detail, add, remove, update)
-│   │   └── views.py            # cart_detail, cart_add, cart_remove, cart_update_quantity
-│   └── orders/                 # Order management & checkout app
-│       ├── migrations/         # Order and OrderItem migrations
-│       ├── admin.py            # OrderAdmin with inline items and bulk actions
+│   │   ├── tests.py            # Cart & coupon test suite
+│   │   ├── urls.py             # Cart & coupon routes
+│   │   └── views.py            # cart_detail, cart_add, cart_remove, cart_update_quantity, coupon views
+│   └── orders/                 # Order management, checkout & Stripe payments app
+│       ├── migrations/         # Order, OrderItem (snapshotted), and Coupon migrations
+│       ├── admin.py            # OrderAdmin and CouponAdmin with bulk actions
 │       ├── apps.py             # Orders app configuration
-│       ├── forms.py            # OrderCreateForm
-│       ├── models.py           # Order and OrderItem models
-│       ├── tests.py            # Comprehensive 15-case test suite
-│       ├── urls.py             # Checkout, confirmation, list, invoice routes
-│       └── views.py            # order_create, order_created, order_list, order_detail
+│       ├── forms.py            # OrderCreateForm, CardPaymentForm
+│       ├── models.py           # Coupon, Order, and OrderItem models
+│       ├── tests.py            # Checkout, payments, webhooks & cancellation test suite
+│       ├── urls.py             # Checkout, payment, webhook, cancel, confirmation, list & invoice routes
+│       └── views.py            # order_create, order_payment, stripe_webhook, order_cancel, order_list, order_detail
 ├── core/
 │   ├── asgi.py                 # ASGI configuration
-│   ├── middleware.py           # SecurityHeadersMiddleware (CSP, Referrer-Policy, Permissions-Policy)
-│   ├── settings.py             # Django project settings & database configuration
+│   ├── middleware.py           # SecurityHeadersMiddleware (nonce CSP, Referrer-Policy, Permissions-Policy)
+│   ├── settings.py             # Django project settings, database, SMTP & logging configuration
 │   ├── urls.py                 # Root URL router
+│   ├── utils.py                # Shared safe_redirect and is_ajax_request helpers
 │   └── wsgi.py                 # WSGI application entrypoint
 ├── static/
 │   ├── css/
-│   │   └── theme.css           # Design tokens, variables & full component styles
+│   │   ├── app.css             # Compiled Tailwind CSS v4 bundle
+│   │   ├── tailwind/
+│   │   │   └── input.css       # Design token & Tailwind CSS v4 source
+│   │   └── theme.css           # Design tokens, variables & legacy component styles
 │   └── js/
-│       └── theme.js            # Theme toggle, password visibility, form spinners
+│       └── theme.js            # Theme toggle, quick-add, wishlist AJAX, unobtrusive UI bindings
 ├── templates/
 │   ├── accounts/
 │   │   ├── login.html          # Split-screen responsive login template
@@ -128,14 +136,19 @@ ecommerce/
 │   │   └── password_reset_subject.txt   # Reset email subject line
 │   ├── catalog/
 │   │   ├── product_list.html   # Product catalog with search, filters & pagination
-│   │   └── product_detail.html # Rich product view with gallery & related products
+│   │   ├── product_detail.html # Rich product view with gallery, reviews & related products
+│   │   └── wishlist.html       # Saved wishlist portal
 │   ├── cart/
-│   │   └── cart_detail.html    # Full cart breakdown, quantity controls & summary
+│   │   └── cart_detail.html    # Full cart breakdown, coupons, quantity controls & summary
+│   ├── includes/
+│   │   └── product_card.html   # Unified reusable product card component
 │   ├── orders/
-│   │   ├── order_create.html   # Checkout form with sticky order breakdown
+│   │   ├── emails/             # HTML & plaintext order confirmation email templates
+│   │   ├── order_create.html   # Checkout form with sticky order breakdown & address auto-fill
 │   │   ├── order_created.html  # Order confirmation & receipt summary
 │   │   ├── order_list.html     # My Orders customer portal with status filters
-│   │   └── order_detail.html   # Detailed print-ready invoice document
+│   │   ├── order_detail.html   # Detailed print-ready invoice document with cancellation
+│   │   └── order_payment.html  # Stripe / card checkout payment template
 │   ├── base.html               # Master layout with zero-FOUC theme script & header
 │   └── home.html               # Dashboard & catalog showcase view
 ├── .env.example                # Template for environment configuration
@@ -258,22 +271,22 @@ Visit `http://127.0.0.1:8000/` in your browser.
 ### Running Unit & Integration Tests
 Execute the comprehensive test suites:
 ```bash
-# Test the Shopping Cart and Orders & Checkout apps (29 test cases)
-$env:DB_ENGINE="django.db.backends.sqlite3"; $env:DB_NAME="test_db.sqlite3"; uv run python manage.py test apps.cart apps.orders
+# Test the Shopping Cart and Orders & Checkout apps (52 test cases)
+DB_ENGINE=django.db.backends.sqlite3 DB_NAME=test_db.sqlite3 uv run python manage.py test apps.cart apps.orders
 
-# Test the Product Catalog app (23 test cases)
+# Test the Product Catalog app (30 test cases)
 uv run python manage.py test apps.catalog
 
-# Test the Accounts & Auth app (53 test cases including security suite)
+# Test the Accounts & Auth app (55 test cases including security suite)
 uv run python manage.py test apps.accounts
 
-# Test the Security Hardening suite specifically (23 test cases)
+# Test the Security Hardening suite specifically (25 test cases)
 uv run python manage.py test apps.accounts.tests_security
 
-# Run all test suites across the project (105 test cases)
+# Run all test suites across the project (137 test cases)
 uv run python manage.py test
 ```
-*All 105 unit, integration, and security tests across accounts, auth, catalog, cart, orders, and defensive controls will execute.*
+*All 137 unit, integration, and security tests across accounts, auth, catalog, cart, orders, and defensive controls will execute.*
 
 ### Deployment Security Verification
 Check production deployment settings:
@@ -301,8 +314,8 @@ uv run pre-commit run --all-files
 
 ## 🤝 Contributing & Changelog
 
-- **[CONTRIBUTING.md](file:///c:/Users/seppe/Projects/ecommerce/CONTRIBUTING.md):** Guidelines on branch conventions, Conventional Commits standard (`feat:`, `fix:`, `docs:`, `chore:`), PR review workflows, and testing criteria.
-- **[CHANGELOG.md](file:///c:/Users/seppe/Projects/ecommerce/CHANGELOG.md):** Chronological milestone release notes adhering to Keep a Changelog and Semantic Versioning (v0.1.0, v0.2.0, and Unreleased).
+- **[CONTRIBUTING.md](CONTRIBUTING.md):** Guidelines on branch conventions, Conventional Commits standard (`feat:`, `fix:`, `docs:`, `chore:`), PR review workflows, and testing criteria.
+- **[CHANGELOG.md](CHANGELOG.md):** Chronological milestone release notes adhering to Keep a Changelog and Semantic Versioning (v0.1.0, v0.2.0, and Unreleased).
 - **Pull Request Template:** Standardized pre-merge verification checklist in `.github/PULL_REQUEST_TEMPLATE.md`.
 - **Issue Templates:** Feature requests and bug reports in `.github/ISSUE_TEMPLATE/`.
 
@@ -310,7 +323,7 @@ uv run pre-commit run --all-files
 
 ## 🎨 UI/UX Design System & Constitution
 
-All frontend templates and components strictly adhere to [DESIGN_SYSTEM.md](file:///c:/Users/seppe/Projects/ecommerce/DESIGN_SYSTEM.md).
+All frontend templates and components strictly adhere to [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 
 - **Calm, Product-First Aesthetic:** Neutral-first UI chrome (warm off-white `#FAF9F6` in light mode; warm charcoal `#0F1012` in dark mode) letting product photography shine without loud startup gradients. Single accent per mode (deep teal `#2B5B5F` in light; muted amber `#D8A65A` in dark).
 - **Typography:** Refined editorial serif **Fraunces** for headlines and display alongside **Plus Jakarta Sans** for body and interface controls. Fluid scaling via CSS `clamp()` and tabular numerals for pricing.
@@ -322,6 +335,6 @@ All frontend templates and components strictly adhere to [DESIGN_SYSTEM.md](file
 
 ## 📜 Continuous Feature & Documentation Protocol
 
-This repository adheres to an autonomous documentation workflow enforced via [GEMINI.md](file:///c:/Users/seppe/Projects/ecommerce/GEMINI.md):
-- **Feature Tracking:** Every feature successfully implemented is immediately logged in [FEATURE.md](file:///c:/Users/seppe/Projects/ecommerce/FEATURE.md).
+This repository adheres to an autonomous documentation workflow enforced via [GEMINI.md](GEMINI.md):
+- **Feature Tracking:** Every feature successfully implemented is immediately logged in [FEATURE.md](FEATURE.md).
 - **README Updates:** Whenever a new feature alters setup instructions, endpoints, or platform capabilities, this `README.md` is updated automatically in the same turn without requiring explicit user instruction.

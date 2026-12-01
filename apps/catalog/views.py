@@ -1,10 +1,12 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Count, Q
+from django.db.models import Avg, Count, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 from django.views.generic import DetailView, ListView
+
+from core.utils import is_ajax_request, safe_redirect
 
 from .forms import ReviewForm
 from .models import Category, Product, Review, Wishlist
@@ -25,6 +27,10 @@ class ProductListView(ListView):
             Product.objects.filter(is_active=True)
             .select_related("category")
             .prefetch_related("images")
+            .annotate(
+                _average_rating=Avg("reviews__rating"),
+                _review_count=Count("reviews", distinct=True),
+            )
         )
 
         category_slug = self.kwargs.get("category_slug") or self.request.GET.get(
@@ -72,6 +78,14 @@ class ProductListView(ListView):
         context["search_query"] = self.request.GET.get("q", "").strip()
         context["current_sort"] = self.request.GET.get("sort", "newest")
         context["is_featured"] = self.request.GET.get("featured") in ["true", "1"]
+        if self.request.user.is_authenticated:
+            context["wishlist_product_ids"] = set(
+                Wishlist.objects.filter(user=self.request.user).values_list(
+                    "products__id", flat=True
+                )
+            )
+        else:
+            context["wishlist_product_ids"] = set()
         return context
 
 
@@ -98,7 +112,11 @@ class ProductDetailView(DetailView):
             Product.objects.filter(category=product.category, is_active=True)
             .exclude(pk=product.pk)
             .select_related("category")
-            .prefetch_related("images")[:4]
+            .prefetch_related("images")
+            .annotate(
+                _average_rating=Avg("reviews__rating"),
+                _review_count=Count("reviews", distinct=True),
+            )[:4]
         )
         context["reviews"] = product.reviews.select_related("user").all()
         context["review_count"] = product.review_count
@@ -106,15 +124,20 @@ class ProductDetailView(DetailView):
         context["rating_distribution"] = product.get_rating_distribution()
         context["review_form"] = ReviewForm()
         if self.request.user.is_authenticated:
+            wishlist_ids = set(
+                Wishlist.objects.filter(user=self.request.user).values_list(
+                    "products__id", flat=True
+                )
+            )
             context["user_review"] = product.reviews.filter(
                 user=self.request.user
             ).first()
-            context["user_in_wishlist"] = Wishlist.objects.filter(
-                user=self.request.user, products=product
-            ).exists()
+            context["user_in_wishlist"] = product.pk in wishlist_ids
+            context["wishlist_product_ids"] = wishlist_ids
         else:
             context["user_review"] = None
             context["user_in_wishlist"] = False
+            context["wishlist_product_ids"] = set()
         return context
 
 
@@ -174,10 +197,7 @@ def wishlist_toggle(request, product_id):
 
     messages.info(request, msg)
 
-    is_ajax_req = request.headers.get(
-        "x-requested-with"
-    ) == "XMLHttpRequest" or "application/json" in request.headers.get("Accept", "")
-    if is_ajax_req:
+    if is_ajax_request(request):
         return JsonResponse(
             {
                 "success": True,
@@ -187,7 +207,7 @@ def wishlist_toggle(request, product_id):
             }
         )
 
-    return redirect(request.POST.get("next") or product.get_absolute_url())
+    return safe_redirect(request, request.POST.get("next"), product.get_absolute_url())
 
 
 @login_required

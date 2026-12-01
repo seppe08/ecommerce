@@ -44,7 +44,7 @@ AuraStore incorporates defense-in-depth principles across transport, session man
 
 ### 3. Modern HTTP Defense Headers
 Configured via `core.middleware.SecurityHeadersMiddleware` and Django core settings:
-- **Content-Security-Policy (CSP):** Restricts script, style, font, connect, and media sources (`default-src 'self'`). Scripts are confined, Google Fonts allowed from designated origins (`fonts.googleapis.com`, `fonts.gstatic.com`), and frame framing prevented via `frame-ancestors 'none'`.
+- **Content-Security-Policy (CSP):** Enforces strict script execution with a per-request cryptographic nonce (`script-src 'self' 'nonce-<token>'`, eliminating `'unsafe-inline'` for scripts), restricts default/connect/media origins (`default-src 'self'`), permits Google Fonts from designated origins (`fonts.googleapis.com`, `fonts.gstatic.com`), and blocks framing via `frame-ancestors 'none'`.
 - **Referrer-Policy:** Strictly enforced as `strict-origin-when-cross-origin`, preserving user privacy while providing necessary origin information across same-origin requests.
 - **Permissions-Policy:** Locks down browser capabilities: `camera=(), microphone=(), geolocation=(), payment=(), usb=()`.
 - **Clickjacking Protection:** Defended in depth using `X_FRAME_OPTIONS = 'DENY'` combined with CSP `frame-ancestors 'none'`.
@@ -52,22 +52,28 @@ Configured via `core.middleware.SecurityHeadersMiddleware` and Django core setti
 - **Legacy XSS Filter:** `SECURE_BROWSER_XSS_FILTER = True` (`X-XSS-Protection: 1; mode=block`).
 
 ### 4. File Upload Hardening & Avatar Sanitization
-Avatar uploads in `apps/accounts/forms.py` (`UserProfileForm.clean_profile_picture`) enforce strict boundaries:
+Avatar uploads in `apps/accounts/forms.py` (`UserProfileForm.clean_profile_picture` and `save`) enforce strict boundaries:
 - **File Size Ceiling:** Rejects files exceeding 5MB (`5 * 1024 * 1024` bytes).
 - **Extension Whitelist:** Restricts allowed extensions strictly to `.jpg`, `.jpeg`, `.png`, and `.webp`.
-- **PIL Header Verification:** Uses Pillow (`Image.open()` and `img.verify()`) to inspect binary headers and verify file integrity, immediately terminating and rejecting disguised payloads, polyglots, SVG XSS files, scripts, or executables.
-- **Safe Stream Rewind:** Resets the file pointer (`seek(0)`) to maintain clean storage persistence.
+- **PIL Header Verification & EXIF Stripping:** Uses Pillow (`Image.open()` and `img.verify()`) to inspect binary headers and reject disguised payloads (SVG XSS, scripts, polyglots), then re-encodes validated images into a fresh buffer to strip EXIF/GPS metadata.
+- **Storage Hygiene:** Automatically deletes superseded avatar files from storage when a user replaces or clears their profile picture.
 
 ### 5. Open-Redirect Prevention
-All redirect handlers in `CustomLoginView` and `RegisterView` validate external URL parameters using Django's `url_has_allowed_host_and_scheme(url=next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure())`. Any target pointing to an external domain or untrusted protocol is safely discarded and defaulted to internal home/dashboard views.
+All redirect handlers accepting user-supplied `next` parameters—including `CustomLoginView`, `RegisterView`, `cart_add`, and `wishlist_toggle`—validate targets through the shared `core.utils.safe_redirect` helper backed by Django's `url_has_allowed_host_and_scheme(url=next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure())`. Any external domain or untrusted scheme is discarded and replaced with a safe internal route.
 
-### 6. Authentication & Password Security
-- **Dual-Identifier Authentication:** Support for username or email via `EmailOrUsernameModelBackend` with case-insensitive lookup.
+### 6. Authentication, Enumeration & Logout CSRF Protection
+- **Dual-Identifier Authentication:** Support for username or email via `EmailOrUsernameModelBackend` with case-insensitive lookup, lowercase email normalization on `CustomUser`, and timing-attack resistance.
+- **Account Enumeration Defense:** `CustomLoginForm` returns a uniform, generic error message across invalid passwords, unknown identifiers, and inactive accounts.
+- **POST-Only Logout (Logout CSRF Defense):** `CustomLogoutView` restricts logout requests exclusively to `POST` with CSRF token verification (`GET /logout/` returns `405 Method Not Allowed`).
 - **Password Policies:** Password strength enforced via standard Django validators (`UserAttributeSimilarityValidator`, `MinimumLengthValidator`, `CommonPasswordValidator`, `NumericPasswordValidator`).
 - **Cryptographic Hashing:** Passwords hashed with PBKDF2 with SHA-256 (or Argon2 where configured), resistant to dictionary and GPU-based brute-force attacks.
 
 ### 7. Database Safety & ORM Parameterization
-All database interactions use Django's ORM, inherently preventing SQL injection through parameterized queries and prepared statements.
+All database interactions use Django's ORM, inherently preventing SQL injection through parameterized queries and prepared statements. Concurrency-sensitive operations (checkout inventory, coupon usage counters, order cancellation, and default address updates) execute inside `transaction.atomic()` with row-level `select_for_update()` locking.
+
+### 8. Payment & Webhook Integrity
+- **Mandatory Webhook Signature Verification:** `/orders/webhook/stripe/` requires `STRIPE_WEBHOOK_SECRET` to be configured and verifies every incoming payload with `stripe.Webhook.construct_event` (rejecting unsigned or unconfigured requests with `400`).
+- **Amount & Lifecycle Checks:** Webhook processing validates payment amounts against `order.get_total_cost()`, enforces idempotency, ignores cancelled orders, and `order_payment` blocks payment attempts on cancelled orders or unconfirmed live `PaymentIntent` responses.
 
 ---
 

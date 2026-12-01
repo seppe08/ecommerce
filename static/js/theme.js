@@ -155,10 +155,13 @@
           }
         })
         .then(function (res) {
-          return res.json();
+          return res.json().then(function (data) {
+            return { ok: res.ok, data: data };
+          });
         })
-        .then(function (data) {
-          if (data && data.success) {
+        .then(function (result) {
+          var data = result.data;
+          if (result.ok && data && data.success) {
             var counter = document.getElementById('global-cart-counter');
             if (counter && data.cart_count !== undefined) {
               counter.textContent = data.cart_count;
@@ -172,8 +175,59 @@
                 submitBtn.disabled = false;
               }, 1600);
             }
+          } else if (data && data.message) {
+            if (submitBtn) {
+              var prevText = submitBtn.innerHTML;
+              submitBtn.textContent = data.message;
+              setTimeout(function () {
+                submitBtn.innerHTML = prevText;
+                submitBtn.disabled = false;
+              }, 2200);
+            }
           } else {
             form.submit(); // fallback to standard POST
+          }
+        })
+        .catch(function () {
+          form.submit();
+        });
+      });
+    });
+  }
+
+  function initWishlistToggles() {
+    document.querySelectorAll('.js-wishlist-form').forEach(function (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var btn = form.querySelector('button[type="submit"]');
+        var svg = btn ? btn.querySelector('svg') : null;
+        if (btn) btn.disabled = true;
+
+        fetch(form.action, {
+          method: 'POST',
+          body: new FormData(form),
+          headers: {
+            'X-Requested-With': 'XMLHttpRequest',
+            'Accept': 'application/json'
+          }
+        })
+        .then(function (res) {
+          if (!res.ok) throw new Error('Wishlist request failed');
+          return res.json();
+        })
+        .then(function (data) {
+          if (data && data.success && btn) {
+            var saved = Boolean(data.in_wishlist);
+            btn.setAttribute('aria-pressed', String(saved));
+            btn.setAttribute('title', saved ? 'Remove from Wishlist' : 'Save to Wishlist');
+            btn.classList.toggle('text-error', saved);
+            btn.classList.toggle('border-error', saved);
+            if (svg) {
+              svg.setAttribute('fill', saved ? 'currentColor' : 'none');
+            }
+            btn.disabled = false;
+          } else {
+            form.submit();
           }
         })
         .catch(function () {
@@ -415,6 +469,71 @@
   }
 
   /* ---------------------------------------------------------
+     11. Unobtrusive Event Bindings (Strict CSP Compliance)
+     --------------------------------------------------------- */
+  function initUnobtrusiveBindings() {
+    document.querySelectorAll('.js-print-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        window.print();
+      });
+    });
+
+    document.querySelectorAll('.js-confirm-form').forEach(function (form) {
+      form.addEventListener('submit', function (e) {
+        var msg = form.getAttribute('data-confirm-message') || 'Are you sure?';
+        if (!window.confirm(msg)) {
+          e.preventDefault();
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-auto-submit="true"]').forEach(function (el) {
+      el.addEventListener('change', function () {
+        if (el.form) el.form.submit();
+      });
+    });
+
+    document.querySelectorAll('.js-address-autofill').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var fieldMappings = [
+          ['data-target-first-name', 'data-first-name', false],
+          ['data-target-last-name', 'data-last-name', false],
+          ['data-target-address', 'data-address', false],
+          ['data-target-city', 'data-city', false],
+          ['data-target-postal-code', 'data-postal-code', false],
+          ['data-target-country', 'data-country', false],
+          ['data-target-phone', 'data-phone', true]
+        ];
+        fieldMappings.forEach(function (mapping) {
+          var targetId = btn.getAttribute(mapping[0]);
+          var value = btn.getAttribute(mapping[1]);
+          var skipIfEmpty = mapping[2];
+          if (!targetId) return;
+          if (skipIfEmpty && !value) return;
+          var input = document.getElementById(targetId);
+          if (input) input.value = value || '';
+        });
+      });
+    });
+
+    document.querySelectorAll('.product-thumb-btn[data-gallery-url]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        updateMainImage(
+          btn.getAttribute('data-gallery-url'),
+          btn.getAttribute('data-gallery-alt') || '',
+          btn
+        );
+      });
+    });
+
+    document.querySelectorAll('.product-tab-btn[data-tab-target]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        switchProductTab(btn.getAttribute('data-tab-target'), btn);
+      });
+    });
+  }
+
+  /* ---------------------------------------------------------
      DOM Ready Bootstrapper
      --------------------------------------------------------- */
   document.addEventListener('DOMContentLoaded', function () {
@@ -422,12 +541,14 @@
     initScrollReveal();
     initHeaderScroll();
     initQuickAdd();
+    initWishlistToggles();
     initAlertDismissal();
     initPasswordToggles();
     initFormLoading();
     initMobileSearch();
     initProductDetailInteractions();
     initSummaryToggle();
+    initUnobtrusiveBindings();
   });
 
   // Expose helpers on window for external triggers

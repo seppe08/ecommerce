@@ -98,7 +98,8 @@
             <button
               type="button"
               class="product-thumb-btn {% if forloop.first %}active{% endif %}"
-              onclick="AuraStore.updateMainImage('{{ img.image.url }}', '{{ img.alt_text|default:product.name|escapejs }}', this)"
+              data-gallery-url="{{ img.image.url }}"
+              data-gallery-alt="{{ img.alt_text|default:product.name }}"
               aria-label="View gallery photo {{ forloop.counter }} of {{ gallery_images|length }}"
             >
               <img
@@ -263,7 +264,7 @@
             id="tab-desc-btn"
             aria-selected="true"
             aria-controls="tab-desc-panel"
-            onclick="AuraStore.switchProductTab('tab-desc', this)"
+            data-tab-target="tab-desc"
           >
             Description
           </button>
@@ -274,7 +275,7 @@
             id="tab-specs-btn"
             aria-selected="false"
             aria-controls="tab-specs-panel"
-            onclick="AuraStore.switchProductTab('tab-specs', this)"
+            data-tab-target="tab-specs"
           >
             Specifications
           </button>
@@ -285,7 +286,7 @@
             id="tab-shipping-btn"
             aria-selected="false"
             aria-controls="tab-shipping-panel"
-            onclick="AuraStore.switchProductTab('tab-shipping', this)"
+            data-tab-target="tab-shipping"
           >
             Shipping &amp; Care
           </button>

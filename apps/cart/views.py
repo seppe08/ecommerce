@@ -6,18 +6,10 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from apps.catalog.models import Product
+from core.utils import is_ajax_request, safe_redirect
 
 from .cart import Cart
 from .forms import CartAddProductForm
-
-
-def is_ajax(request):
-    """
-    Check if the request is an AJAX / fetch request.
-    """
-    return request.headers.get(
-        "x-requested-with"
-    ) == "XMLHttpRequest" or "application/json" in request.headers.get("Accept", "")
 
 
 def cart_detail(request):
@@ -55,7 +47,10 @@ def coupon_apply(request):
     code = request.POST.get("code", "").strip()
 
     if not code:
-        messages.warning(request, "Please enter a coupon code.")
+        error_msg = "Please enter a coupon code."
+        messages.warning(request, error_msg)
+        if is_ajax_request(request):
+            return JsonResponse({"success": False, "message": error_msg}, status=400)
         return redirect("cart:cart_detail")
 
     try:
@@ -63,7 +58,7 @@ def coupon_apply(request):
         is_valid, error_msg = coupon.is_valid(cart.get_total_price())
         if not is_valid:
             messages.error(request, error_msg)
-            if is_ajax(request):
+            if is_ajax_request(request):
                 return JsonResponse(
                     {"success": False, "message": error_msg}, status=400
                 )
@@ -74,7 +69,7 @@ def coupon_apply(request):
         msg = f'Coupon "{coupon.code}" applied! You saved ${discount:.2f}.'
         messages.success(request, msg)
 
-        if is_ajax(request):
+        if is_ajax_request(request):
             return JsonResponse(
                 {
                     "success": True,
@@ -88,7 +83,7 @@ def coupon_apply(request):
     except Coupon.DoesNotExist:
         error_msg = f'Coupon "{code}" is invalid or does not exist.'
         messages.error(request, error_msg)
-        if is_ajax(request):
+        if is_ajax_request(request):
             return JsonResponse({"success": False, "message": error_msg}, status=404)
 
     return redirect("cart:cart_detail")
@@ -104,7 +99,7 @@ def coupon_remove(request):
     msg = "Coupon discount removed."
     messages.info(request, msg)
 
-    if is_ajax(request):
+    if is_ajax_request(request):
         return JsonResponse(
             {
                 "success": True,
@@ -128,10 +123,12 @@ def cart_add(request, product_id):
 
     if not product.is_in_stock:
         error_msg = f'Sorry, "{product.name}" is currently out of stock.'
-        if is_ajax(request):
+        if is_ajax_request(request):
             return JsonResponse({"success": False, "message": error_msg}, status=400)
         messages.error(request, error_msg)
-        return redirect(request.POST.get("next") or product.get_absolute_url())
+        return safe_redirect(
+            request, request.POST.get("next"), product.get_absolute_url()
+        )
 
     if form.is_valid():
         cd = form.cleaned_data
@@ -150,12 +147,14 @@ def cart_add(request, product_id):
 
             if actual_qty <= 0:
                 warning_msg = f'Maximum stock reached for "{product.name}" ({product.stock} available).'
-                if is_ajax(request):
+                if is_ajax_request(request):
                     return JsonResponse(
                         {"success": False, "message": warning_msg}, status=400
                     )
                 messages.warning(request, warning_msg)
-                return redirect(request.POST.get("next") or "cart:cart_detail")
+                return safe_redirect(
+                    request, request.POST.get("next"), "cart:cart_detail"
+                )
 
             cart.add(
                 product=product,
@@ -171,17 +170,22 @@ def cart_add(request, product_id):
             msg = f'"{product.name}" has been added to your cart.'
             messages.success(request, msg)
 
-        if is_ajax(request):
+        if is_ajax_request(request):
             return JsonResponse(
                 {
                     "success": True,
                     "message": msg,
                     "cart_count": cart.get_item_count(),
-                    "cart_total": f"{cart.get_total_price():.2f}",
+                    "cart_total": f"{cart.get_total_price_after_discount():.2f}",
                 }
             )
+        return safe_redirect(request, request.POST.get("next"), "cart:cart_detail")
 
-    return redirect(request.POST.get("next") or "cart:cart_detail")
+    error_msg = "Please select a valid quantity (1 or more)."
+    if is_ajax_request(request):
+        return JsonResponse({"success": False, "message": error_msg}, status=400)
+    messages.error(request, error_msg)
+    return safe_redirect(request, request.POST.get("next"), product.get_absolute_url())
 
 
 @require_POST
@@ -196,13 +200,13 @@ def cart_remove(request, product_id):
     msg = f'"{product.name}" was removed from your cart.'
     messages.info(request, msg)
 
-    if is_ajax(request):
+    if is_ajax_request(request):
         return JsonResponse(
             {
                 "success": True,
                 "message": msg,
                 "cart_count": cart.get_item_count(),
-                "cart_total": f"{cart.get_total_price():.2f}",
+                "cart_total": f"{cart.get_total_price_after_discount():.2f}",
             }
         )
 
@@ -237,14 +241,16 @@ def cart_update_quantity(request, product_id):
         cart.remove(product)
         msg = f'"{product.name}" was removed from your cart.'
         messages.info(request, msg)
-        if is_ajax(request):
+        if is_ajax_request(request):
             return JsonResponse(
                 {
                     "success": True,
                     "removed": True,
                     "message": msg,
                     "cart_count": cart.get_item_count(),
-                    "cart_total": f"{cart.get_total_price():.2f}",
+                    "cart_subtotal": f"{cart.get_total_price():.2f}",
+                    "discount": f"{cart.get_discount():.2f}",
+                    "cart_total": f"{cart.get_total_price_after_discount():.2f}",
                 }
             )
         return redirect("cart:cart_detail")
@@ -261,7 +267,7 @@ def cart_update_quantity(request, product_id):
 
     line_item_total = Decimal(str(product.price)) * target_qty
 
-    if is_ajax(request):
+    if is_ajax_request(request):
         return JsonResponse(
             {
                 "success": True,
@@ -269,7 +275,9 @@ def cart_update_quantity(request, product_id):
                 "quantity": target_qty,
                 "line_total": f"{line_item_total:.2f}",
                 "cart_count": cart.get_item_count(),
-                "cart_total": f"{cart.get_total_price():.2f}",
+                "cart_subtotal": f"{cart.get_total_price():.2f}",
+                "discount": f"{cart.get_discount():.2f}",
+                "cart_total": f"{cart.get_total_price_after_discount():.2f}",
                 "message": msg,
             }
         )

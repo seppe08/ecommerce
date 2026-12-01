@@ -466,28 +466,133 @@ class OrderPaymentIntegrationTestCase(TestCase):
             reverse("orders:order_created", kwargs={"order_id": self.order.id}),
         )
 
+    def _build_stripe_signature(self, payload_bytes, secret, timestamp=None):
+        import hashlib
+        import hmac
+        import time
+
+        ts = str(timestamp or int(time.time()))
+        signed_payload = f"{ts}.".encode() + payload_bytes
+        sig = hmac.new(
+            secret.encode("utf-8"), signed_payload, hashlib.sha256
+        ).hexdigest()
+        return f"t={ts},v1={sig}"
+
     def test_stripe_webhook_successful_payment_intent(self):
+        import json
+
+        from django.test import override_settings
+
         payload = {
             "type": "payment_intent.succeeded",
             "data": {
                 "object": {
                     "id": "pi_webhook_test_999",
+                    "amount_received": 6500,
                     "metadata": {"order_number": self.order.order_number},
                 }
             },
         }
-        import json
+        payload_bytes = json.dumps(payload).encode("utf-8")
+        secret = "whsec_test_secret_123"
+        sig_header = self._build_stripe_signature(payload_bytes, secret)
 
-        response = self.client.post(
-            reverse("orders:stripe_webhook"),
-            data=json.dumps(payload),
-            content_type="application/json",
-        )
+        with override_settings(STRIPE_WEBHOOK_SECRET=secret):
+            response = self.client.post(
+                reverse("orders:stripe_webhook"),
+                data=payload_bytes,
+                content_type="application/json",
+                headers={"stripe-signature": sig_header},
+            )
         self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
         self.assertTrue(self.order.paid)
         self.assertEqual(self.order.status, Order.STATUS_PAID)
         self.assertEqual(self.order.stripe_payment_intent_id, "pi_webhook_test_999")
+
+    def test_stripe_webhook_rejected_without_secret(self):
+        import json
+
+        from django.test import override_settings
+
+        payload = {"type": "payment_intent.succeeded", "data": {"object": {}}}
+        with override_settings(STRIPE_WEBHOOK_SECRET=""):
+            response = self.client.post(
+                reverse("orders:stripe_webhook"),
+                data=json.dumps(payload),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 400)
+        self.order.refresh_from_db()
+        self.assertFalse(self.order.paid)
+
+    def test_stripe_webhook_rejected_with_invalid_signature(self):
+        import json
+
+        from django.test import override_settings
+
+        payload = {
+            "type": "payment_intent.succeeded",
+            "data": {
+                "object": {
+                    "id": "pi_fake",
+                    "metadata": {"order_number": self.order.order_number},
+                }
+            },
+        }
+        with override_settings(STRIPE_WEBHOOK_SECRET="whsec_real_secret"):
+            response = self.client.post(
+                reverse("orders:stripe_webhook"),
+                data=json.dumps(payload),
+                content_type="application/json",
+                headers={"stripe-signature": "t=123,v1=bad_signature"},
+            )
+        self.assertEqual(response.status_code, 400)
+        self.order.refresh_from_db()
+        self.assertFalse(self.order.paid)
+
+    def test_order_payment_cancelled_order_rejected(self):
+        self.client.force_login(self.user)
+        self.order.status = Order.STATUS_CANCELLED
+        self.order.save(update_fields=["status"])
+
+        response = self.client.post(
+            reverse(
+                "orders:order_payment", kwargs={"order_number": self.order.order_number}
+            ),
+            {
+                "cardholder_name": "Shopper One",
+                "card_number": "4242 4242 4242 4242",
+                "expiry": "12/28",
+                "cvc": "123",
+            },
+        )
+        self.assertRedirects(
+            response,
+            reverse(
+                "orders:order_detail", kwargs={"order_number": self.order.order_number}
+            ),
+        )
+        self.order.refresh_from_db()
+        self.assertFalse(self.order.paid)
+
+    def test_order_payment_expired_card_rejected(self):
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse(
+                "orders:order_payment", kwargs={"order_number": self.order.order_number}
+            ),
+            {
+                "cardholder_name": "Shopper One",
+                "card_number": "4242 4242 4242 4242",
+                "expiry": "01/20",
+                "cvc": "123",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "expired")
+        self.order.refresh_from_db()
+        self.assertFalse(self.order.paid)
 
 
 class OrderFulfillmentAndAddressTestCase(TestCase):
@@ -642,3 +747,71 @@ class OrderFulfillmentAndAddressTestCase(TestCase):
         addr = Address.objects.filter(user=self.user, address="500 Mountain Rd").first()
         self.assertIsNotNone(addr)
         self.assertEqual(addr.city, "Boulder")
+
+    def test_order_item_survives_product_deletion(self):
+        order_num = self.order.order_number
+        self.product.delete()
+        item = OrderItem.objects.get(order=self.order)
+        self.assertIsNone(item.product)
+        self.assertEqual(item.display_name, "Trail Runners")
+        self.assertEqual(item.display_sku, "RUN-001")
+
+        self.client.force_login(self.user)
+        response = self.client.get(
+            reverse("orders:order_detail", kwargs={"order_number": order_num})
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Trail Runners")
+        self.assertContains(response, "RUN-001")
+
+    def test_guest_order_cancel_and_coupon_restoration(self):
+        from django.utils import timezone
+
+        from apps.orders.models import Coupon
+
+        coupon = Coupon.objects.create(
+            code="GUEST10",
+            discount_type=Coupon.DISCOUNT_TYPE_FIXED,
+            discount_value=Decimal("10.00"),
+            valid_from=timezone.now() - timezone.timedelta(days=1),
+            valid_to=timezone.now() + timezone.timedelta(days=5),
+            times_used=1,
+            is_active=True,
+        )
+        guest_order = Order.objects.create(
+            user=None,
+            first_name="Guest",
+            last_name="Buyer",
+            email="guest@example.com",
+            address="42 Pine St",
+            city="Portland",
+            postal_code="97201",
+            country="United States",
+            status=Order.STATUS_PENDING,
+            payment_method="cod",
+            coupon=coupon,
+            discount=Decimal("10.00"),
+        )
+        OrderItem.objects.create(
+            order=guest_order,
+            product=self.product,
+            price=Decimal("110.00"),
+            quantity=3,
+        )
+        session = self.client.session
+        session["guest_order_ids"] = [guest_order.id]
+        session.save()
+
+        response = self.client.post(
+            reverse(
+                "orders:order_cancel", kwargs={"order_number": guest_order.order_number}
+            ),
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        guest_order.refresh_from_db()
+        coupon.refresh_from_db()
+        self.product.refresh_from_db()
+        self.assertEqual(guest_order.status, Order.STATUS_CANCELLED)
+        self.assertEqual(coupon.times_used, 0)
+        self.assertEqual(self.product.stock, 11)
