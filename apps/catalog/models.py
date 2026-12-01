@@ -87,11 +87,8 @@ class Product(models.Model):
 
     def get_rating_distribution(self):
         """Return percentage and count for each rating 1-5 in a single query."""
-        counts = dict(
-            self.reviews.values("rating")
-            .annotate(count=Count("id"))
-            .values_list("rating", "count")
-        )
+        rows = self.reviews.values("rating").annotate(count=Count("id"))
+        counts = {row["rating"]: row["count"] for row in rows}
         total = sum(counts.values())
         if total == 0:
             return {star: {"count": 0, "pct": 0} for star in range(5, 0, -1)}

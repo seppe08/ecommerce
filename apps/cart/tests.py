@@ -402,9 +402,8 @@ class CouponIntegrationTestCase(TestCase):
         self.assertEqual(order.discount, Decimal("20.00"))
         self.assertEqual(order.get_total_cost(), Decimal("80.00"))
 
-        coupon = self.coupon_percent
-        coupon.refresh_from_db()
-        self.assertEqual(coupon.times_used, 1)
+        self.coupon_percent.refresh_from_db()
+        self.assertEqual(self.coupon_percent.times_used, 1)
 
     def test_cart_uses_live_price_and_purges_inactive_products(self):
         self.client.post(
@@ -425,3 +424,12 @@ class CouponIntegrationTestCase(TestCase):
         response_after = self.client.get(reverse("cart:cart_detail"))
         self.assertEqual(response_after.status_code, 200)
         self.assertContains(response_after, "Your shopping cart is empty")
+
+    def test_cart_add_invalid_quantity_returns_error(self):
+        response = self.client.post(
+            reverse("cart:cart_add", kwargs={"product_id": self.product.id}),
+            {"quantity": 0},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.json()["success"])

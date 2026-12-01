@@ -528,7 +528,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 16. Comprehensive Dark & Light Theme Contrast & Cross-Theme Legibility Fixes
+### 22. Comprehensive Dark & Light Theme Contrast & Cross-Theme Legibility Fixes
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -551,7 +551,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 17. Tailwind CSS v4 Build Pipeline & Unified Product Card Component (Proof of Concept)
+### 23. Tailwind CSS v4 Build Pipeline & Unified Product Card Component (Proof of Concept)
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -592,7 +592,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 18. Stripe & Card Payment Gateway Integration
+### 24. Stripe & Card Payment Gateway Integration
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -618,7 +618,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 19. Promotions & Coupon Discount System
+### 25. Promotions & Coupon Discount System
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -643,7 +643,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 20. Customer Product Reviews & Star Ratings
+### 26. Customer Product Reviews & Star Ratings
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -665,7 +665,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 21. Customer Wishlist & Saved Items System
+### 27. Customer Wishlist & Saved Items System
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -687,7 +687,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 22. Saved Customer Address Book & Checkout Auto-Fill
+### 28. Saved Customer Address Book & Checkout Auto-Fill
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -706,7 +706,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 23. Order Cancellation with Atomic Inventory Replenishment
+### 29. Order Cancellation with Atomic Inventory Replenishment
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -722,7 +722,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 24. Transactional Order Confirmation Receipt Emails
+### 30. Transactional Order Confirmation Receipt Emails
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -738,7 +738,7 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 25. Database Seeding Command (`python manage.py seed_db`)
+### 31. Database Seeding Command (`python manage.py seed_db`)
 - **Status:** Completed
 - **Date:** November 2026
 - **Description:**
@@ -751,24 +751,42 @@ Whenever a feature, module, or enhancement is successfully implemented:
 
 ---
 
-### 26. Platform Security, Concurrency, Query Performance & CSP Hardening
+### 32. Security, Concurrency & Query Hardening Audit Fixes
+- **Status:** Completed
+- **Date:** November 2026
+- **Description:**
+  - **Stripe Webhook & PCI Hardening (`apps/orders/views.py`, `apps/orders/forms.py`):** Enforced mandatory `STRIPE_WEBHOOK_SECRET` signature verification (rejecting unsigned webhooks with `400`), added idempotency (`if not order.paid:`) and email dispatch on webhook fulfillment, switched real-key Stripe payments to PCI-compliant `stripe.checkout.Session.create()` redirects, and added `CardPaymentForm.clean_expiry()` date validation and `OrderCreateForm.clean_payment_method()` fallback.
+  - **Concurrency & Transaction Boundaries (`apps/orders/views.py`, `apps/orders/models.py`):** Locked `Coupon` rows with `select_for_update()` during `order_create` and restored `times_used` on `order_cancel`; moved `cart.clear()`, guest session tracking (`guest_order_ids` list supporting multiple guest orders), and email dispatch outside `transaction.atomic()`; enforced `is_active=True` during checkout; changed `OrderItem.product` `on_delete` from `CASCADE` to `PROTECT` (`0004_orderitem_protect_product.py`).
+  - **Cart & Catalog Optimization (`apps/cart/cart.py`, `apps/cart/views.py`, `apps/catalog/models.py`):** Cached `Cart.coupon` per request, added 400/error handling for invalid `cart_add` submissions, and eliminated N+1 queries in `Product.average_rating` and `Product.get_rating_distribution()` using `Avg`/`Count` aggregation.
+  - **Email Configuration (`core/settings.py`, `.env.example`):** Explicitly configured `DEFAULT_FROM_EMAIL`.
+- **Key Files:**
+  - `apps/orders/views.py`, `apps/orders/forms.py`, `apps/orders/models.py`, `apps/orders/migrations/0004_orderitem_protect_product.py`, `apps/orders/tests.py`
+  - `apps/cart/cart.py`, `apps/cart/views.py`, `apps/cart/tests.py`
+  - `apps/catalog/models.py`, `apps/catalog/tests.py`
+  - `core/settings.py`, `.env.example`
+- **Verification:**
+  - `uv run python manage.py test` passed 133/133 tests; `uv run ruff check .` and `uv run ruff format --check .` passed cleanly.
+
+---
+
+### 33. Platform Security, Concurrency, Query Performance & CSP Hardening
 - **Status:** Completed
 - **Date:** December 2026
 - **Description:**
   - **Strict Script CSP Nonces & Unobtrusive JS:** Updated `SecurityHeadersMiddleware` to generate per-request cryptographic nonces (`request.csp_nonce`), removed `'unsafe-inline'` from `script-src`, refactored all inline `onclick`/`onchange`/`onsubmit` attributes across templates into unobtrusive listeners in `static/js/theme.js`, and wired AJAX wishlist toggles plus inline quick-add error feedback.
-  - **Order, Coupon & Cart Integrity:** Added `product_name` and `product_sku` snapshots with `on_delete=SET_NULL` on `OrderItem` (`0004_orderitem_product_name_orderitem_product_sku_and_more`), locked `Order` and `Coupon` rows with `select_for_update()` during checkout and cancellation, enabled guest order cancellation via `guest_order_ids` session lists with coupon count restoration, synchronized `Cart` with active catalog products and live prices, avoided redundant empty-cart `django_session` writes in `Cart.__init__`, and moved confirmation email dispatch outside `transaction.atomic()` with logging.
-  - **Account & Upload Hygiene:** Normalized `CustomUser.email` to lowercase, wrapped `Address.save()` default toggling in `transaction.atomic()`, stripped EXIF/GPS metadata from uploaded avatars via Pillow re-encoding, and removed superseded avatar files from storage.
-  - **Query Optimization & Configuration:** Eliminated N+1 queries on `HomeView`, `ProductListView`, `ProductDetailView`, and `Cart` via prefetch-safe `Product.primary_image`, annotated `_average_rating`/`_review_count`, single-query `get_rating_distribution()`, and `wishlist_product_ids` context passing. Separated SQLite/PostgreSQL database configs and added structured `LOGGING` and configurable SMTP defaults in `core/settings.py` and `.env.example`.
+  - **Order, Coupon & Cart Integrity:** Added `product_name` and `product_sku` snapshots with `on_delete=SET_NULL` on `OrderItem` (`0005_orderitem_product_name_orderitem_product_sku_and_more.py`), locked `Order` rows with `select_for_update()` during `order_cancel` and `stripe_webhook`, validated webhook payment amounts, enabled guest order cancellation via `guest_order_ids` session lists, synchronized `Cart` with active catalog products and live prices, avoided redundant empty-cart `django_session` writes in `Cart.__init__`, and added exception logging to confirmation email dispatch.
+  - **Account & Upload Hygiene:** Centralized same-origin `safe_redirect` across auth, cart, and wishlist views; restricted `CustomLogoutView` to `POST`; unified `CustomLoginForm` failure messages against account enumeration; normalized `CustomUser.email`; wrapped `Address.save()` default toggling in `transaction.atomic()`; stripped EXIF/GPS metadata from uploaded avatars via Pillow re-encoding and deleted superseded avatar files.
+  - **Query Optimization & Configuration:** Eliminated N+1 queries on `HomeView`, `ProductListView`, `ProductDetailView`, and `Cart` via prefetch-safe `Product.primary_image`, annotated `_average_rating`/`_review_count`, and `wishlist_product_ids` context passing. Separated SQLite/PostgreSQL database configs and added structured `LOGGING` and configurable SMTP defaults in `core/settings.py` and `.env.example`.
 - **Key Files:**
   - `core/middleware.py`, `core/settings.py`, `core/utils.py`, `.env.example`
   - `apps/accounts/models.py`, `apps/accounts/forms.py`, `apps/accounts/views.py`
   - `apps/catalog/models.py`, `apps/catalog/views.py`
   - `apps/cart/cart.py`, `apps/cart/views.py`
-  - `apps/orders/models.py`, `apps/orders/forms.py`, `apps/orders/views.py`, `apps/orders/migrations/0004_orderitem_product_name_orderitem_product_sku_and_more.py`
+  - `apps/orders/models.py`, `apps/orders/forms.py`, `apps/orders/views.py`, `apps/orders/migrations/0005_orderitem_product_name_orderitem_product_sku_and_more.py`
   - `static/js/theme.js`, `templates/base.html`, `templates/includes/product_card.html`, `templates/orders/*.html`, `templates/catalog/*.html`, `templates/cart/cart_detail.html`
 - **Verification:**
   - `uv run ruff check .` and `uv run ruff format --check .` passed with 0 errors.
-  - `uv run python manage.py test` passed all 137 tests including new security, webhook HMAC, concurrency/snapshot, cart live-price, and O(1) query-count tests.
+  - `uv run python manage.py test` passed all 143 tests including security, webhook HMAC, concurrency/snapshot, cart live-price, and O(1) query-count tests.
 
 ---
 

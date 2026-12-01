@@ -11,6 +11,7 @@ from django.db.models import F
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
+from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
@@ -62,12 +63,12 @@ def order_create(request):
     if request.method == "POST":
         form = OrderCreateForm(request.POST)
         if form.is_valid():
+            order = None
             try:
                 with transaction.atomic():
                     order = form.save(commit=False)
                     if request.user.is_authenticated:
                         order.user = request.user
-
                     subtotal = cart.get_total_price()
                     if cart.coupon_id:
                         try:
@@ -92,14 +93,20 @@ def order_create(request):
                         Coupon.objects.filter(pk=active_coupon.pk).update(
                             times_used=F("times_used") + 1
                         )
-
                     order.save()
 
                     for item in cart:
                         # select_for_update prevents race conditions on inventory decrement
-                        product = Product.objects.select_for_update().get(
-                            id=item["product"].id
-                        )
+                        try:
+                            product = Product.objects.select_for_update().get(
+                                id=item["product"].id, is_active=True
+                            )
+                        except Product.DoesNotExist:
+                            messages.error(
+                                request,
+                                f'Sorry, "{item["product"].name}" is no longer available.',
+                            )
+                            raise ValueError("Unavailable product")
                         if product.stock < item["quantity"]:
                             messages.error(
                                 request,
@@ -163,7 +170,7 @@ def order_create(request):
                 return redirect("orders:order_created", order_id=order_created_ref.id)
 
             except ValueError:
-                # Handled insufficient stock or invalid coupon; redisplay checkout with error
+                # Handled insufficient stock / invalid coupon / unavailable product
                 pass
 
     else:
@@ -310,6 +317,55 @@ def order_payment(request, order_number):
             )
             return redirect("orders:order_created", order_id=order.id)
 
+        # If a real Stripe key is configured, redirect to PCI-compliant Stripe Checkout Session
+        if stripe_sec_key and not stripe_sec_key.startswith("sk_test_aurastore_mock"):
+            try:
+                import stripe
+
+                stripe.api_key = stripe_sec_key
+                success_url = request.build_absolute_uri(
+                    reverse("orders:order_created", kwargs={"order_id": order.id})
+                )
+                cancel_url = request.build_absolute_uri(
+                    reverse(
+                        "orders:order_payment",
+                        kwargs={"order_number": order.order_number},
+                    )
+                )
+                checkout_session = stripe.checkout.Session.create(
+                    mode="payment",
+                    customer_email=order.email,
+                    line_items=[
+                        {
+                            "price_data": {
+                                "currency": "usd",
+                                "product_data": {
+                                    "name": f"AuraStore Order #{order.order_number}",
+                                },
+                                "unit_amount": int(order.get_total_cost() * 100),
+                            },
+                            "quantity": 1,
+                        }
+                    ],
+                    metadata={"order_number": order.order_number},
+                    success_url=success_url,
+                    cancel_url=cancel_url,
+                )
+                return redirect(checkout_session.url)
+            except stripe.StripeError as e:
+                messages.error(request, f"Payment gateway communication error: {e!s}")
+                return render(
+                    request,
+                    "orders/order_payment.html",
+                    {
+                        "order": order,
+                        "form": CardPaymentForm(),
+                        "stripe_pub_key": stripe_pub_key,
+                        "page_title": f"Pay Order #{order.order_number} — AuraStore",
+                    },
+                )
+
+        # Sandbox / mock mode using CardPaymentForm
         form = CardPaymentForm(request.POST)
         if form.is_valid():
             card_number = form.cleaned_data["card_number"]
@@ -322,54 +378,6 @@ def order_payment(request, order_number):
                     request,
                     "Your card was declined by the issuer. Please try another card or switch to Cash on Delivery.",
                 )
-            elif not is_sandbox_mock:
-                try:
-                    import stripe
-
-                    stripe.api_key = stripe_sec_key
-                    intent = stripe.PaymentIntent.create(
-                        amount=int(order.get_total_cost() * 100),
-                        currency="usd",
-                        metadata={"order_number": order.order_number},
-                        description=f"AuraStore Order #{order.order_number}",
-                    )
-                    if getattr(intent, "status", None) != "succeeded":
-                        messages.error(
-                            request,
-                            "Payment authorization is incomplete. Please confirm payment or switch to Cash on Delivery.",
-                        )
-                        return render(
-                            request,
-                            "orders/order_payment.html",
-                            {
-                                "order": order,
-                                "form": form,
-                                "stripe_pub_key": stripe_pub_key,
-                                "page_title": f"Pay Order #{order.order_number} — AuraStore",
-                            },
-                        )
-                    payment_intent_id = intent.id
-                except stripe.StripeError as e:
-                    messages.error(
-                        request, f"Payment gateway communication error: {e!s}"
-                    )
-                    return render(
-                        request,
-                        "orders/order_payment.html",
-                        {
-                            "order": order,
-                            "form": form,
-                            "stripe_pub_key": stripe_pub_key,
-                            "page_title": f"Pay Order #{order.order_number} — AuraStore",
-                        },
-                    )
-                order.mark_as_paid(payment_intent_id=payment_intent_id)
-                send_order_confirmation_email(order)
-                messages.success(
-                    request,
-                    f"Payment successful! Order #{order.order_number} is confirmed and paid.",
-                )
-                return redirect("orders:order_created", order_id=order.id)
             else:
                 payment_intent_id = f"pi_mock_{uuid.uuid4().hex[:16]}"
                 order.mark_as_paid(payment_intent_id=payment_intent_id)
@@ -395,7 +403,8 @@ def order_payment(request, order_number):
 @require_POST
 def stripe_webhook(request):
     """
-    Handle incoming Stripe webhook notifications with mandatory HMAC signature verification.
+    Handle incoming Stripe webhook notifications with mandatory HMAC signature verification
+    and idempotent order fulfillment.
     """
     payload = request.body
     sig_header = request.headers.get("stripe-signature", "")
@@ -416,9 +425,10 @@ def stripe_webhook(request):
 
     event_data = event.to_dict() if hasattr(event, "to_dict") else event
     event_type = event_data.get("type", "")
-    if event_type == "payment_intent.succeeded":
-        intent = event_data.get("data", {}).get("object", {})
-        order_number = intent.get("metadata", {}).get("order_number")
+    if event_type in ("payment_intent.succeeded", "checkout.session.completed"):
+        obj = event_data.get("data", {}).get("object", {})
+        order_number = obj.get("metadata", {}).get("order_number")
+        payment_intent_id = obj.get("payment_intent") or obj.get("id")
         if order_number:
             paid_order = None
             with transaction.atomic():
@@ -433,7 +443,9 @@ def stripe_webhook(request):
                     return JsonResponse({"status": "success"})
 
                 expected_cents = int(order.get_total_cost() * 100)
-                received_cents = intent.get("amount_received", intent.get("amount"))
+                received_cents = obj.get(
+                    "amount_received", obj.get("amount_total", obj.get("amount"))
+                )
                 if received_cents is not None and int(received_cents) < expected_cents:
                     logger.warning(
                         "Stripe webhook amount mismatch for order %s: got %s, expected %s",
@@ -443,7 +455,7 @@ def stripe_webhook(request):
                     )
                     return HttpResponse(status=400)
 
-                order.mark_as_paid(payment_intent_id=intent.get("id"))
+                order.mark_as_paid(payment_intent_id=payment_intent_id)
                 paid_order = order
 
             if paid_order is not None:

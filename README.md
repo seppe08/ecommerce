@@ -22,8 +22,6 @@ A production-grade, highly accessible, and visually stunning e-commerce web plat
 - **Session Flexibility:** 30-day persistent session support via "Remember Me", or secure browser-close expiry.
 - **High-Empathy UI/UX:** Inline field-anchored errors, live loading spinner states on submission to prevent double clicks, and accessible password visibility toggles.
 - **WCAG 2.1 AA Accessibility:** Minimum 44×44px interactive touch targets, visible keyboard focus rings (`:focus-visible`), skip-to-content links, and full ARIA semantics.
-- **Session-Backed Shopping Cart Engine:** Dynamic cart session engine with inventory bounds checking, navbar count badge, and asynchronous AJAX / form operations.
-- **Atomic Checkout & Customer Portal:** `transaction.atomic()` checkout with `select_for_update()` product locking, order lifecycle management, and print-ready invoices.
 - **Stripe & Card Payment Gateway:** Full checkout payment integration supporting Credit / Debit cards via Stripe with sandbox test card simulation, decline handling, Cash on Delivery option, and webhook processing.
 - **Promotions & Coupon Discounts:** High-flexibility discount engine supporting percentage-off and fixed-dollar coupons, date windows, minimum order spend, usage caps, and real-time cart redemption.
 - **Product Reviews & Customer Ratings:** 1–5 star customer reviews with verified buyer badges, average rating metrics, and distribution progress bars.
@@ -32,7 +30,7 @@ A production-grade, highly accessible, and visually stunning e-commerce web plat
 - **Order Cancellation & Stock Restoration:** Self-service order cancellation for pending orders with concurrency-safe inventory replenishment.
 - **Transactional Confirmation Emails:** Itemized HTML & plaintext order confirmation receipts automatically dispatched upon purchase.
 - **Database Seeder (`python manage.py seed_db`):** One-command database population with curated categories, products, reviews, coupons, and a demo account.
-- **100% Automated Test Suite:** 137 comprehensive unit, integration, and security tests covering authentication, registration, profile management, password recovery, product catalog, categories, gallery, shopping cart, atomic checkout, customer invoicing, nonce-based CSP headers, file upload sanitization, open-redirect defenses, Stripe payments & HMAC webhooks, coupons, reviews, wishlists, order cancellation, and emails.
+- **100% Automated Test Suite:** 143 comprehensive unit, integration, and security tests covering authentication, registration, profile management, password recovery, product catalog, categories, gallery, shopping cart, atomic checkout, customer invoicing, nonce-based CSP headers, file upload sanitization, open-redirect defenses, Stripe payments & HMAC webhooks, coupons, reviews, wishlists, order cancellation, and emails.
 - **GitOps & CI/CD Automation:** Robust multi-step GitHub Actions CI pipelines (Ruff linting & formatting, Python 3.12 Django testing with `uv` caching, and deployment security audits), automated `pip-audit` and secret scanning, pre-commit hooks, Conventional Commits, and SemVer changelog.
 
 ---
@@ -75,28 +73,26 @@ ecommerce/
 │   │   ├── backends.py         # EmailOrUsernameModelBackend (dual auth)
 │   │   ├── forms.py            # CustomLoginForm, CustomRegistrationForm, UserProfileForm, Password Reset Forms
 │   │   ├── models.py           # CustomUser (AbstractUser) and Address models
-│   │   ├── tests.py            # Accounts & auth test suite
-│   │   ├── tests_security.py   # Automated security test suite
+│   │   ├── tests.py            # Accounts & auth test suite (30 cases)
+│   │   ├── tests_security.py   # Automated security test suite (25 cases)
 │   │   ├── urls.py             # App URL patterns (login, POST logout, register, profile, password reset)
 │   │   └── views.py            # Auth, profile, and storefront home views
 │   ├── catalog/                # Product catalog, reviews & wishlist app
-│   │   ├── management/         # Django management commands
-│   │   │   └── commands/
-│   │   │       └── seed_db.py  # One-command database seeder
+│   │   ├── management/         # Django management commands (`seed_db`)
 │   │   ├── migrations/         # Category, Product, ProductImage, Review, Wishlist migrations
 │   │   ├── admin.py            # Admin configs with inlines & product counts
 │   │   ├── apps.py             # Catalog app configuration
-│   │   ├── forms.py            # ReviewForm
+│   │   ├── forms.py            # ReviewForm for customer product reviews
 │   │   ├── models.py           # Category, Product, ProductImage, Review, Wishlist models
-│   │   ├── tests.py            # Catalog, reviews & wishlist test suite
+│   │   ├── tests.py            # Catalog, reviews & wishlist test suite (30 cases)
 │   │   ├── urls.py             # Product list, category, detail, review & wishlist routes
-│   │   └── views.py            # ProductListView, ProductDetailView, add_review, wishlist views
+│   │   └── views.py            # ProductListView, ProductDetailView, review & wishlist views
 │   ├── cart/                   # Session-backed shopping cart & coupon engine app
 │   │   ├── apps.py             # Cart app configuration
 │   │   ├── cart.py             # Session engine managing live item prices, quantities & coupons
 │   │   ├── context_processors.py # Global cart context processor
 │   │   ├── forms.py            # CartAddProductForm
-│   │   ├── tests.py            # Cart & coupon test suite
+│   │   ├── tests.py            # Cart & coupon test suite (24 cases)
 │   │   ├── urls.py             # Cart & coupon routes
 │   │   └── views.py            # cart_detail, cart_add, cart_remove, cart_update_quantity, coupon views
 │   └── orders/                 # Order management, checkout & Stripe payments app
@@ -105,9 +101,9 @@ ecommerce/
 │       ├── apps.py             # Orders app configuration
 │       ├── forms.py            # OrderCreateForm, CardPaymentForm
 │       ├── models.py           # Coupon, Order, and OrderItem models
-│       ├── tests.py            # Checkout, payments, webhooks & cancellation test suite
+│       ├── tests.py            # Checkout, payments, webhooks & cancellation test suite (34 cases)
 │       ├── urls.py             # Checkout, payment, webhook, cancel, confirmation, list & invoice routes
-│       └── views.py            # order_create, order_payment, stripe_webhook, order_cancel, order_list, order_detail
+│       └── views.py            # order_create, order_payment, stripe_webhook, order_cancel, order_created, order_list, order_detail
 ├── core/
 │   ├── asgi.py                 # ASGI configuration
 │   ├── middleware.py           # SecurityHeadersMiddleware (nonce CSP, Referrer-Policy, Permissions-Policy)
@@ -117,9 +113,8 @@ ecommerce/
 │   └── wsgi.py                 # WSGI application entrypoint
 ├── static/
 │   ├── css/
-│   │   ├── app.css             # Compiled Tailwind CSS v4 bundle
-│   │   ├── tailwind/
-│   │   │   └── input.css       # Design token & Tailwind CSS v4 source
+│   │   ├── tailwind/input.css  # Tailwind CSS v4 @theme & layer configuration
+│   │   ├── app.css             # Compiled production CSS bundle
 │   │   └── theme.css           # Design tokens, variables & legacy component styles
 │   └── js/
 │       └── theme.js            # Theme toggle, quick-add, wishlist AJAX, unobtrusive UI bindings
@@ -137,30 +132,34 @@ ecommerce/
 │   ├── catalog/
 │   │   ├── product_list.html   # Product catalog with search, filters & pagination
 │   │   ├── product_detail.html # Rich product view with gallery, reviews & related products
-│   │   └── wishlist.html       # Saved wishlist portal
+│   │   └── wishlist.html       # Customer saved items wishlist portal
 │   ├── cart/
-│   │   └── cart_detail.html    # Full cart breakdown, coupons, quantity controls & summary
+│   │   └── cart_detail.html    # Full cart breakdown, coupon redemption & summary
 │   ├── includes/
-│   │   └── product_card.html   # Unified reusable product card component
+│   │   └── product_card.html   # Unified Tailwind product card component
 │   ├── orders/
-│   │   ├── emails/             # HTML & plaintext order confirmation email templates
-│   │   ├── order_create.html   # Checkout form with sticky order breakdown & address auto-fill
+│   │   ├── emails/
+│   │   │   ├── order_confirmation.html # HTML order receipt email
+│   │   │   └── order_confirmation.txt  # Plaintext order receipt email
+│   │   ├── order_create.html   # Checkout form with saved addresses & sticky order breakdown
+│   │   ├── order_payment.html  # Stripe card payment & sandbox test form
 │   │   ├── order_created.html  # Order confirmation & receipt summary
 │   │   ├── order_list.html     # My Orders customer portal with status filters
-│   │   ├── order_detail.html   # Detailed print-ready invoice document with cancellation
-│   │   └── order_payment.html  # Stripe / card checkout payment template
+│   │   └── order_detail.html   # Detailed print-ready invoice & order cancellation
 │   ├── base.html               # Master layout with zero-FOUC theme script & header
 │   └── home.html               # Dashboard & catalog showcase view
 ├── .env.example                # Template for environment configuration
 ├── .gitignore                  # Production Git ignore patterns
 ├── .pre-commit-config.yaml     # Git pre-commit hooks (Ruff, YAML, secrets)
+├── AGENTS.md                   # Workspace agent guidelines & mandatory update protocols
 ├── CHANGELOG.md                # SemVer release history following Keep a Changelog
 ├── CONTRIBUTING.md             # Developer guidelines, Conventional Commits & workflow
 ├── DESIGN_SYSTEM.md            # Single source of truth for UI/UX & typography standards
 ├── docker-compose.yaml         # PostgreSQL 18 container configuration
 ├── FEATURE.md                  # Chronological inventory of implemented features
-├── GEMINI.md                   # Workspace agent guidelines & mandatory update protocols
 ├── manage.py                   # Django CLI utility
+├── package.json                # Tailwind CSS v4 build scripts & devDependencies
+├── package-lock.json           # Locked npm dependencies
 ├── pyproject.toml              # Project dependencies & tool configurations
 ├── SECURITY.md                 # Vulnerability disclosure process & defense architecture
 └── uv.lock                     # Pinned deterministic dependency lockfile
@@ -205,6 +204,11 @@ DB_NAME=ecommerce.sqlite3
 # DB_PASSWORD=your_password
 # DB_HOST=localhost
 # DB_PORT=5432
+
+# Stripe Payment Gateway (sandbox test keys)
+STRIPE_PUBLISHABLE_KEY=pk_test_aurastore_mock_key
+STRIPE_SECRET_KEY=sk_test_aurastore_mock_key
+STRIPE_WEBHOOK_SECRET=
 ```
 
 ### 3. Install Dependencies
@@ -242,10 +246,15 @@ docker compose up -d
 #### Option B: SQLite (Quick Local Development)
 Set `DB_ENGINE=django.db.backends.sqlite3` in your `.env` file.
 
-### 5. Run Migrations & Create Superuser
+### 5. Run Migrations, Seed Sample Data & Create Superuser
 Apply migrations to initialize the database schema:
 ```bash
 uv run python manage.py migrate
+```
+
+Optionally populate curated categories, products, reviews, coupons (`WELCOME10`, `SAVE20`, `FLAT25`), and a demo customer account (`customer@aurastore.com` / `Password123!`):
+```bash
+uv run python manage.py seed_db
 ```
 
 Create a superuser to access the Django administration panel:
@@ -271,7 +280,7 @@ Visit `http://127.0.0.1:8000/` in your browser.
 ### Running Unit & Integration Tests
 Execute the comprehensive test suites:
 ```bash
-# Test the Shopping Cart and Orders & Checkout apps (52 test cases)
+# Test the Shopping Cart and Orders & Checkout apps (58 test cases)
 DB_ENGINE=django.db.backends.sqlite3 DB_NAME=test_db.sqlite3 uv run python manage.py test apps.cart apps.orders
 
 # Test the Product Catalog app (30 test cases)
@@ -283,10 +292,10 @@ uv run python manage.py test apps.accounts
 # Test the Security Hardening suite specifically (25 test cases)
 uv run python manage.py test apps.accounts.tests_security
 
-# Run all test suites across the project (137 test cases)
+# Run all test suites across the project (143 test cases)
 uv run python manage.py test
 ```
-*All 137 unit, integration, and security tests across accounts, auth, catalog, cart, orders, and defensive controls will execute.*
+*All 143 unit, integration, and security tests across accounts, auth, catalog, cart, orders, and defensive controls will execute.*
 
 ### Deployment Security Verification
 Check production deployment settings:
@@ -335,6 +344,6 @@ All frontend templates and components strictly adhere to [DESIGN_SYSTEM.md](DESI
 
 ## 📜 Continuous Feature & Documentation Protocol
 
-This repository adheres to an autonomous documentation workflow enforced via [GEMINI.md](GEMINI.md):
+This repository adheres to an autonomous documentation workflow enforced via [AGENTS.md](AGENTS.md):
 - **Feature Tracking:** Every feature successfully implemented is immediately logged in [FEATURE.md](FEATURE.md).
 - **README Updates:** Whenever a new feature alters setup instructions, endpoints, or platform capabilities, this `README.md` is updated automatically in the same turn without requiring explicit user instruction.
